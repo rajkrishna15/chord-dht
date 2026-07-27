@@ -16,8 +16,127 @@ using namespace std;
 
 bool closeall = true;
 
-int main()
+static void docreatering(Node &currentnode){
+	if(currentnode.ringstatus() == true){
+		cout << "Node is already part of ring" << endl;
+		return;
+	}
+
+	string myip = currentnode.getip();
+	long long int portno = currentnode.getnodeportno();
+	string key = myip +":"+ to_string(portno);	// node id = sha("ip:port")
+	long long int id = gethash(key);			// currentnode nodeid, given by sha1 (key = ip+port)
+	currentnode.setid(id);						// set all node values
+	log_set_nodeid(id);
+	currentnode.setringstatus();
+	currentnode.successor(myip,portno,id);
+	currentnode.predecessor("",-1,-1);
+
+	currentnode.fingertableupdate();
+
+	// launch thread to start listening for other nodes to join chord ring
+	pthread_t l;
+	pthread_create(&l,NULL,NodeServer,(void *)&currentnode);
+	pthread_detach(l);
+
+	// launch thread for stabalization
+	pthread_t s;
+	pthread_create(&s,NULL,stable,(void *)&currentnode);
+	pthread_detach(s);
+
+	LOG_INFO("created new ring");
+}
+
+static void dojoin(Node &currentnode, string iptojoin, string porttojoin){
+	if(currentnode.ringstatus() == true){
+		cout << "Node is already part of ring" << endl;
+		return;
+	}
+
+	long long int id = gethash(currentnode.getip() + ":" + to_string(currentnode.getnodeportno()));
+
+	// retry the initial dial — under Docker Compose the target node's listener may not be bound yet even though its container has started
+	int sockfd = connectwithretry(iptojoin,porttojoin);
+	if(sockfd == -1){
+		LOG_WARN("connection loss while joining via " << iptojoin << ":" << porttojoin);
+		return;
+	}
+
+	string commandtosend = "findsuccessor " + to_string(id); // command to be send to listner "findsuccessor nodeid"
+
+	char buffer[1024];
+	memset(buffer,'\0',sizeof(buffer));
+	send(sockfd,commandtosend.c_str(),commandtosend.size(),0);
+	recv(sockfd,buffer,sizeof(buffer), 0);
+	string succid="";
+	int i=0;
+	while(buffer[i] != '\0'){
+		succid = succid + buffer[i];
+		i++;
+	}
+	vector<string> cc = splitcommand(succid);
+
+	string temp1 = cc[0];
+	string temp2 = cc[2];
+	currentnode.successor(cc[1],atoi(temp2.c_str()),atoi(temp1.c_str()));
+
+	currentnode.predecessor("",-1,-1);
+	currentnode.setid(id);
+	log_set_nodeid(id);
+	currentnode.setringstatus();
+	currentnode.nodedetails();
+	shutdown(sockfd,0);
+	close(sockfd);
+	currentnode.fingertableupdate();
+
+	pthread_t ll;
+	pthread_create(&ll,NULL,NodeServer,(void *)&currentnode);
+	pthread_detach(ll);
+
+	// release thread -> stabalization
+	pthread_t s;
+	pthread_create(&s,NULL,stable,(void *)&currentnode);
+	pthread_detach(s);
+
+	LOG_INFO("joined ring via " << iptojoin << ":" << porttojoin);
+}
+
+int main(int argc, char *argv[])
 {
+	// non-interactive startup for container use: no TTY to type "Enter Node IP" prompts into
+	//   ./node <ip> <port> create_ring
+	//   ./node <ip> <port> join <joinip> <joinport>
+	if(argc >= 4){
+		string myip = argv[1];
+		int portno = atoi(argv[2]);
+		string mode = argv[3];
+
+		log_init(myip,portno);
+
+		Node currentnode = Node(myip,portno);
+		long long int idd = gethash(myip+":"+to_string(portno));
+		currentnode.setid(idd);
+
+		if(mode == "create_ring"){
+			docreatering(currentnode);
+		}
+		else if(mode == "join" && argc >= 6){
+			dojoin(currentnode,argv[4],argv[5]);
+		}
+		else{
+			cout << "Usage: " << argv[0] << " <ip> <port> create_ring" << endl;
+			cout << "   or: " << argv[0] << " <ip> <port> join <joinip> <joinport>" << endl;
+			exit(1);
+		}
+
+		// stay alive as a long-running daemon so the detached NodeServer/stable threads keep serving —
+		// there's no interactive command loop to block on stdin here (a container's stdin is closed/empty)
+		while(closeall){
+			sleep(3600);
+		}
+		exit(0); // avoid destroying the stack-allocated currentnode while detached threads still hold a pointer to it
+	}
+
 	string inputcommand;
 	string myip;
 	int portno;
@@ -51,99 +170,15 @@ int main()
 		command = splitcommand(inputcommand);
 
 		if(command[0] == "create_ring"){ // createring
-			
-			if(currentnode.ringstatus() == false){
-				
-				string key = myip +":"+ to_string(portno);	// node id = sha("ip:port")
-				long long int id = gethash(key);			// currentnode nodeid, given by sha1 (key = ip+port)
-				currentnode.setid(id);						// set all node values
-				log_set_nodeid(id);
-				currentnode.setringstatus();
-				currentnode.successor(myip,portno,id);
-				currentnode.predecessor("",-1,-1);
-
-				currentnode.fingertableupdate();
-
-				// launch thread to start listening for other nodes to join chord ring 
-				pthread_t l;
-				pthread_create(&l,NULL,NodeServer,(void *)&currentnode);
-				pthread_detach(l);
-				
-				// launch thread for stabalization
-				pthread_t s;
-				pthread_create(&s,NULL,stable,(void *)&currentnode);
-				pthread_detach(s);
-
-				// pthread_t f;
-				// pthread_create(&f,NULL,fixfinger,(void *)&currentnode);
-				// pthread_detach(f);
-
-				LOG_INFO("created new ring");
-
-			}
-
-			else{
-				cout << "Node is already part of ring" << endl;
-				}
+			docreatering(currentnode);
 		}
-		
+
 		else if(currentnode.ringstatus() == true && command[0] == "display"){
 			currentnode.nodedetails();
 			}
-		
+
 		else if(currentnode.ringstatus() == false && command[0] == "join"){
-
-			string iptojoin = command[1];
-			string portnotojoin = command[2];
-			long long int id = gethash(currentnode.getip() + ":" + to_string(currentnode.getnodeportno()));
-
-			int sockfd = newconnection(command[1],command[2]);
-			if(sockfd == -1){
-				 LOG_WARN("connection loss while joining via " << command[1] << ":" << command[2]);
-			}
-			
-			string commandtosend = "findsuccessor " + to_string(id); // command to be send to listner "findsuccessor nodeid"
-
-			char buffer[1024];
-			memset(buffer,'\0',sizeof(buffer));
-			send(sockfd,commandtosend.c_str(),commandtosend.size(),0);
-			recv(sockfd,buffer,sizeof(buffer), 0);
-			string succid="";
-			int i=0;
-			while(buffer[i] != '\0'){
-				succid = succid + buffer[i];
-				i++;
-			}
-			vector<string> cc = splitcommand(succid);
-
-			string temp1 = cc[0];
-			string temp2 = cc[2];
-			currentnode.successor(cc[1],atoi(temp2.c_str()),atoi(temp1.c_str()));
-
-			currentnode.predecessor("",-1,-1);
-			currentnode.setid(id);
-			log_set_nodeid(id);
-			currentnode.setringstatus();
-			currentnode.nodedetails();
-			shutdown(sockfd,0);
-			close(sockfd);
-			currentnode.fingertableupdate();
-
-			pthread_t ll;
-			pthread_create(&ll,NULL,NodeServer,(void *)&currentnode);
-			pthread_detach(ll);
-
-			// release thread -> stabalization
-			pthread_t s;
-			pthread_create(&s,NULL,stable,(void *)&currentnode);
-			pthread_detach(s);
-
-			// pthread_t f;
-			// pthread_create(&f,NULL,fixfinger,(void *)&currentnode);
-			// pthread_detach(f);
-
-			LOG_INFO("joined ring via " << command[1] << ":" << command[2]);
-
+			dojoin(currentnode,command[1],command[2]);
 			}
 
 		else if(currentnode.ringstatus() == true && command[0] == "temp"){

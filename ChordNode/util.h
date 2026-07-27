@@ -21,4 +21,5 @@ long long int gethash(string key);
 void printprompt();
 vector<string> splitcommand(string input);
 int newconnection(string ip, string portno);
+int connectwithretry(string ip, string portno, int attempts = 10, int delayseconds = 1);
 #endif
