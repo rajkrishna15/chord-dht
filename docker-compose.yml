@@ -1,0 +1,39 @@
+services:
+  node0:
+    build: .
+    command: ["./node", "node0", "10000", "create_ring"]
+    ports:
+      - "10000:10000"
+
+  node1:
+    build: .
+    command: ["./node", "node1", "10000", "join", "node0", "10000"]
+    depends_on:
+      - node0
+    ports:
+      - "10001:10000"
+
+  node2:
+    build: .
+    command: ["./node", "node2", "10000", "join", "node0", "10000"]
+    depends_on:
+      - node0
+    ports:
+      - "10002:10000"
+
+  node3:
+    build: .
+    command: ["./node", "node3", "10000", "join", "node0", "10000"]
+    depends_on:
+      - node0
+    ports:
+      - "10003:10000"
+
+  client:
+    build: .
+    command: ["sleep", "infinity"]
+    depends_on:
+      - node0
+      - node1
+      - node2
+      - node3

@@ -363,8 +363,7 @@ void *event(void *fd){
 
 void* NodeServer(void* pointer){ 
 		Node *args = (Node *)pointer;
-		
-		string ip = args->getip();
+
 		long long int portno = args->getnodeportno();
 
 		int sockfd;
@@ -377,10 +376,9 @@ void* NodeServer(void* pointer){
 
 		bzero((char *)&serveraddress,sizeof(serveraddress));
 		serveraddress.sin_family = AF_INET;
-		serveraddress.sin_addr.s_addr = INADDR_ANY;
+		serveraddress.sin_addr.s_addr = INADDR_ANY; // bind all interfaces — `ip` may be a hostname (e.g. a Docker Compose service name), which inet_addr() can't parse
 		serveraddress.sin_port= htons(portno);
-	    serveraddress.sin_addr.s_addr = inet_addr(ip.c_str()); 
-		
+
 		//bind and start listning
 		if(::bind(sockfd,(struct sockaddr *)&serveraddress, sizeof(serveraddress)) < 0){
 			cout << "error bind socket" << endl;

@@ -67,3 +67,14 @@ int newconnection(string ip, string portno){
     }
     return sockfd;
 }
+
+int connectwithretry(string ip, string portno, int attempts, int delayseconds){
+    for(int i=0;i<attempts;i++){
+        int sockfd = newconnection(ip,portno);
+        if(sockfd != -1){
+            return sockfd;
+        }
+        sleep(delayseconds);
+    }
+    return -1;
+}
