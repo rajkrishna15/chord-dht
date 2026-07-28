@@ -1,78 +1,81 @@
 # Chord DHT
 
-A small C++ implementation of **Chord**, the classic peer-to-peer algorithm for
-building a Distributed Hash Table (DHT). A set of independent `node` processes
-arrange themselves into a logical ring and cooperatively store key/value data,
-so that any node can locate any key by forwarding a request a few hops around
-the ring — no central server, no single point of failure.
-
-A separate `client` program connects to any one node and can upload or search
-for data on the ring.
+A C++ implementation of Chord, the peer-to-peer algorithm behind a lot of
+real distributed hash tables. A handful of `node` processes arrange
+themselves into a ring and split up ownership of key/value data, so any node
+can resolve any key by forwarding the request a few hops around the ring.
+No coordinator, no single point of failure. A separate `client` binary
+connects to any one node and uploads/searches for data.
 
 ## How it works
 
-Every node and every piece of uploaded data is hashed with SHA-1 down to a
-small integer ID (`gethash()` in `ChordNode/util.cpp`). This build uses a
-4-bit ring, so IDs range **0–15** — small on purpose, so you can watch a whole
-ring on screen during a local demo. (Production Chord typically uses 160-bit
-IDs; the `m` parameter here is just hard-coded smaller.)
+Every node and every uploaded key gets hashed with SHA-1 down to a small
+integer (`gethash()` in `ChordNode/util.cpp`). The ring here is only 4 bits
+wide, so IDs run 0–15 — deliberately small so a whole ring fits on screen
+during a demo. Real Chord deployments use 160-bit IDs; `m` is just hardcoded
+smaller here.
 
-- **The ring.** Nodes are placed on a circle by ID. A key belongs to the first
-  node whose ID is ≥ the key's hash, walking clockwise. Each node tracks a
-  `successor` and `predecessor` (its neighbors) and a small `finger` table
-  (routing shortcuts) in `ChordNode/nodeclass.h`.
-- **Joining.** The first node runs `create_ring` and bootstraps a ring of one.
-  Every other node runs `join <ip> <port>` against any existing member, which
-  triggers a `findsuccessor` lookup to find where the new node belongs.
-- **Staying consistent.** A background thread (`stable()` in
-  `ChordNode/nodesync.cpp`) runs every 5 seconds on every node: it checks
-  whether its successor's predecessor has changed (meaning someone joined in
-  between), fixes its own pointers if so, and `notify`s its successor about
-  itself. Whenever a node's predecessor changes, it also migrates any keys
-  that now belong to that predecessor. This self-healing loop is what lets
-  the ring converge correctly even as nodes join and leave at arbitrary
-  times.
-- **Upload / search.** The client hashes the string and sends `upload`/
-  `search` to any node. That node checks "does this key fall in my range?" —
-  if not, it forwards the request to its successor, and so on around the
-  ring until it lands on the right owner.
-- **Leaving.** `leave` ships the node's data to its successor and tells its
-  successor/predecessor to point at each other, stitching the ring back
-  together.
+Nodes sit on that ring by ID, and a key belongs to the first node whose ID
+is greater than or equal to the key's hash, walking clockwise. Each node
+keeps a `successor` and `predecessor` pointer plus a small finger table for
+routing (`ChordNode/nodeclass.h`). The first node in a ring runs
+`create_ring`; everyone else runs `join <ip> <port>` against any existing
+member, which does a `findsuccessor` lookup to figure out where the new
+node belongs.
 
-The networking layer (`ChordNode/nodeserver.cpp`) is raw BSD sockets: each
-node listens on its own IP:port, and every command — `findsuccessor`,
-`notify`, `upload`, `search`, `changepred`, etc. — is a plain space-separated
-string sent over a fresh TCP connection.
+Consistency is maintained by a background thread (`stable()` in
+`ChordNode/nodesync.cpp`) that runs on every node every 5 seconds. It asks
+its successor who its predecessor is, notices if someone spliced in between,
+fixes its own pointers, and re-notifies its successor. When a node's
+predecessor changes it migrates over any keys that now belong to the new
+neighbor. That loop is basically the whole reason the ring can heal itself
+as nodes join and leave.
+
+Upload/search work the same way: the client hashes the string and sends
+`upload`/`search` to whichever node it's connected to. That node checks if
+the key falls in its own range — if not, it forwards to its successor, and
+so on until it lands. `leave` ships the node's data to its successor and
+tells its neighbors to point at each other before exiting.
+
+All of this rides on raw BSD sockets (`ChordNode/nodeserver.cpp`). Each node
+listens on its own IP:port, and every command — `findsuccessor`, `notify`,
+`upload`, `search`, `changepred`, etc. — is just a space-separated string
+over a plain TCP connection. No serialization library, no HTTP.
+
+Node processes log their own lifecycle (ring creation, joins, leaves,
+successor/predecessor changes, connection failures) to stdout with
+timestamps and levels, e.g.:
+
+```
+[2026-07-21T08:38:24Z] [INFO] [node 13 127.0.0.1:10001] joined ring via 127.0.0.1:10000
+```
 
 ## Repository layout
 
 ```
 ChordNode/    node.cpp (entry point), nodeclass.* (ring state), nodeserver.*
               (socket listener + command handling), nodesync.* (stabilization
-              background thread), util.* (hashing, socket helpers)
+              thread), util.* (hashing, socket helpers), log.* (logging)
 ChordClient/  client.cpp (entry point), clientutil.* (socket helpers)
-CMakeLists.txt   build definition (see Build, below)
-create_nodes.py / create_clients.py   spin up N local node/client working
-                                        directories from the compiled binaries
-port_map_finder.cpp   standalone dev utility — for a range of ports, computes
-                       which ring ID each would hash to, useful for picking
-                       ports that land on specific IDs during a demo
-files/        output of port_map_finder.cpp (not read by node/client at
-              runtime)
+CMakeLists.txt        build definition
+Dockerfile            multi-stage build for a containerized node/client image
+docker-compose.yml    4-node ring + client container, see Docker section below
+create_nodes.py / create_clients.py   copy the compiled binaries into
+                                        NodeN/ClientN folders for a local demo
+port_map_finder.cpp   standalone dev utility that computes which ring ID a
+                       range of ports would hash to, useful when you want a
+                       demo node to land on a specific ID
+files/                output of port_map_finder.cpp, not read at runtime
 ```
 
 ## Requirements
 
-- CMake ≥ 3.16 and a C++11 compiler
-- OpenSSL (headers + library) — used for SHA-1 hashing
-- POSIX threads (pthreads) and BSD sockets — so Linux or macOS; this hasn't
-  been tried on Windows
+CMake 3.16+, a C++11 compiler, OpenSSL (used for SHA-1), and pthreads/BSD
+sockets — so Linux or macOS. Hasn't been tried on Windows.
 
-**macOS:** `brew install openssl@3` (plain Apple Clang works fine — no need
-for a separate GCC install).
-**Linux:** `sudo apt install libssl-dev build-essential` (or your
-distro's equivalent).
+On macOS: `brew install openssl@3` (plain Apple Clang is fine, no need for a
+separate GCC). On Linux: `sudo apt install libssl-dev build-essential` or
+your distro's equivalent.
 
 ## Build
 
@@ -81,23 +84,12 @@ cmake -B build
 cmake --build build
 ```
 
-This produces `ChordNode/node` and `ChordClient/client`. CMake finds OpenSSL
-and pthreads automatically on either platform — no manual include/library
-paths needed.
-
-To rebuild from scratch:
-
-```sh
-rm -rf build
-cmake -B build
-cmake --build build
-```
+Produces `ChordNode/node` and `ChordClient/client`. To rebuild clean, delete
+`build/` first.
 
 ## Run
 
-### Starting a ring
-
-In one terminal:
+### Interactively
 
 ```sh
 ./ChordNode/node
@@ -108,7 +100,7 @@ Enter Node Portno
 $ create_ring
 ```
 
-In another terminal, join a second node to it:
+In another terminal, to join it:
 
 ```sh
 ./ChordNode/node
@@ -119,9 +111,9 @@ Enter Node Portno
 $ join 127.0.0.1 10000
 ```
 
-Repeat for as many nodes as you like, each `join`-ing any existing member.
+Repeat for however many nodes you want, each joining any existing member.
 
-### Node commands
+Node commands:
 
 | Command | Effect |
 |---|---|
@@ -131,6 +123,23 @@ Repeat for as many nodes as you like, each `join`-ing any existing member.
 | `fingertable` | Print this node's finger (routing) table |
 | `data_display` | Print the keys stored on this node |
 | `leave` | Cleanly leave the ring, migrating data to the successor |
+
+### Non-interactively
+
+`node` also accepts its startup command as arguments instead of prompting,
+which is what the Docker setup below uses (a container has no stdin to type
+into):
+
+```sh
+./ChordNode/node 127.0.0.1 10000 create_ring
+./ChordNode/node 127.0.0.1 10001 join 127.0.0.1 10000
+```
+
+A node started this way skips the interactive prompt entirely and just
+stays alive as a background process — there's no `leave`/`display` etc.
+available for it since there's no command loop to type them into. If you
+need to poke at it, run `client` against it, or `docker compose exec` into
+its container.
 
 ### Client
 
@@ -146,39 +155,67 @@ $ search operatingsystem
 127.0.0.1 10001
 ```
 
-- `upload <string>` — hashes the string and stores it on the owning node.
-- `search <string>` — returns the `ip port` of the node storing that key.
-- `exit` — quit the client.
+`upload <string>` hashes and stores the string on the owning node.
+`search <string>` returns the `ip port` that owns it. `exit` quits.
 
 ### Local multi-node demo
 
 `create_nodes.py`/`create_clients.py` copy the compiled binaries into
-`Node0/`, `Node1/`, ... and `Client0/`, `Client1/`, ... folders, so you can
-open several terminals and run independent ring members/clients without them
-fighting over the same working directory:
+`Node0/`, `Node1/`, ... and `Client0/`, `Client1/`, ... so you can run
+several independent instances without them fighting over one working
+directory:
 
 ```sh
-python3 create_nodes.py 4      # sets up Node0..Node3, each with its own ./node
-python3 create_clients.py 2    # sets up Client0..Client1, each with its own ./client
+python3 create_nodes.py 4      # Node0..Node3, each with its own ./node
+python3 create_clients.py 2    # Client0..Client1, each with its own ./client
 ```
 
-(Or `cmake --build build --target script`, which runs both for you after
-building.) Then `cd NodeX && ./node` in each terminal.
+`cmake --build build --target script` runs both of these for you after
+building. Then `cd NodeX && ./node` per terminal.
+
+## Docker
+
+For a ring without juggling terminals, there's a `Dockerfile` and
+`docker-compose.yml` that bring up a 4-node ring plus a client container:
+
+```sh
+docker compose up --build
+```
+
+`node0` bootstraps the ring; `node1`–`node3` join it against `node0` by
+Compose service name (Docker's embedded DNS resolves `node0` to the right
+container — that's also why `NodeServer` binds all interfaces rather than a
+parsed IP literal, since a hostname isn't something you can `inet_addr()`).
+Ring ports are published to the host as `10000`–`10003`.
+
+To actually use it:
+
+```sh
+docker compose exec client ./client
+Enter IP to connect
+node0
+Enter Port no
+10000
+$ upload somekey
+```
+
+`docker compose logs node0` (or any service) shows that node's structured
+log output, useful for watching stabilization converge. `docker compose
+down` tears everything down.
 
 ## Testing
 
-There is no automated test suite — this is a small demo/learning project, and
+No automated test suite here — it's a small demo/learning project, so
 correctness is best checked by actually running a ring:
 
-1. Build (above), then start 2+ nodes and let them run for ~10 seconds so the
-   stabilization thread converges (`display` on each should show it pointing
-   at its real neighbors, not itself).
-2. Use a client to `upload` a couple of strings and `search` for them —
-   confirm the reported owner is consistent between runs.
-3. `data_display` on each node to see which node actually holds which key.
-4. `leave` a node and confirm its data reappears on its former successor via
+1. Build, start 2+ nodes, and give them ~10 seconds to stabilize —
+   `display` on each should show it pointing at real neighbors, not itself.
+2. Upload a couple of strings from a client and search for them; the
+   reported owner should be consistent across repeated searches.
+3. `data_display` on each node to see which one actually holds which key.
+4. `leave` a node and confirm its data shows up on its former successor's
    `data_display`.
 
-One thing worth knowing if you're scripting against it: most commands print
-immediately, but stabilization runs on a background timer, so give it a few
-seconds after `join` before trusting `display`/`fingertable` output.
+Worth knowing if you're scripting against any of this: most commands print
+immediately, but stabilization runs on a timer, so give it a few seconds
+after `join` before trusting `display`/`fingertable` output.
