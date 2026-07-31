@@ -10,6 +10,8 @@
 
 using namespace std;
 
+const int SUCCESSOR_LIST_SIZE = 3;
+
 class Node{
 private:
 	string nodeip;
@@ -17,12 +19,14 @@ private:
 	long long int nodeid;
 	bool connectedtoring;
 	// vector<pair<int,string>> fingertable;
-	pair<long long int, pair<string,long long int>> successornode;
+	// successorlist[0] is the immediate successor; entries beyond it are fallbacks used for failover.
 	// pair.first = hashvalue // pair.second.first = ip // pair.second.second = portno
+	vector<pair<long long int, pair<string,long long int>>> successorlist;
 
 	pair<long long int, pair<string,long long int>> predecessornode;
 
 	unordered_map<string,long long int> data;
+	unordered_map<string,long long int> replicadata; // keys this node holds on behalf of a nearby owner, not as the primary owner
 	vector<pair<long long int, pair<string,long long int>>> finger;
 
 public:
@@ -55,6 +59,24 @@ public:
 	vector<pair<string,long long int>> getdata();
 
 	bool search(string s);
+
+	vector<pair<long long int,pair<string,long long int>>> getsuccessorlist();
+
+	void setsuccessorlist(vector<pair<long long int,pair<string,long long int>>> &list);
+
+	void promotenextsuccessor();
+
+	void successorlistdisplay();
+
+	void storereplica(long long int id, string s);
+
+	void deletereplica(string s);
+
+	vector<pair<string,long long int>> getreplicadata();
+
+	long long int replicadatacount();
+
+	long long int adoptorphanedreplicas();
 
 	pair<string,long long int> successordetail();
 

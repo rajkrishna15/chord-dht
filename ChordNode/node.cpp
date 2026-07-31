@@ -215,6 +215,10 @@ int main(int argc, char *argv[])
 			currentnode.fingerdisplay();
 		}
 
+		else if(currentnode.ringstatus() == true && command[0] == "successorlist"){
+			currentnode.successorlistdisplay();
+		}
+
 		else{
 			cout << "Wrong Command input" << endl;
 		}

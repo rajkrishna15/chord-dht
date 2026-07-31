@@ -4,6 +4,7 @@ Node::Node(string ip,int portno){
 	this->nodeip = ip;
 	this->nodeportno = portno;
 	connectedtoring = false;
+	successorlist.push_back(make_pair((long long int)0, make_pair(string(""), (long long int)0)));
 }
 
 string Node::getip(){
@@ -41,12 +42,35 @@ void Node::successor(string ip,long long int portno,long long int id){
 
 	// pthread_mutex_lock(&lock1);
 
-	successornode.first = id;
-	successornode.second.first = ip;
-	successornode.second.second = portno;
+	successorlist[0] = make_pair(id,make_pair(ip,portno));
 
 	// pthread_mutex_unlock(&lock1);
 
+}
+
+vector<pair<long long int,pair<string,long long int>>> Node::getsuccessorlist(){
+	return successorlist;
+}
+
+void Node::setsuccessorlist(vector<pair<long long int,pair<string,long long int>>> &list){
+	if(list.empty()) return; // never leave this node with no successor at all
+	successorlist = list;
+}
+
+void Node::promotenextsuccessor(){
+	if(successorlist.size() > 1){
+		successorlist.erase(successorlist.begin());
+	}
+	else{
+		// no known live successor left — fall back to self, same end state as a graceful leave down to one node
+		successorlist[0] = make_pair(nodeid,make_pair(nodeip,nodeportno));
+	}
+}
+
+void Node::successorlistdisplay(){
+	for(unsigned int i=0;i<successorlist.size();i++){
+		cout << successorlist[i].first << " " << successorlist[i].second.first << " " << successorlist[i].second.second << endl;
+	}
 }
 
 void Node::predecessor(string ip,long long int portno,long long int id){
@@ -78,6 +102,10 @@ void Node::datadisplay(){
 	{
 		cout << i->first << " " << i->second << endl;
 	}
+	for(auto i = replicadata.begin();i!=replicadata.end();i++)
+	{
+		cout << i->first << " " << i->second << " (replica)" << endl;
+	}
 }
 
 void Node::deletedata(string s){
@@ -90,25 +118,72 @@ vector<pair<string,long long int>> Node::getdata(){
 	for(auto i = data.begin();i!=data.end();i++)
 	{
 		result.push_back(make_pair(i->first,i->second));
-	}	
+	}
 	return result;
 }
 
 bool Node::search(string s){
-	if(this->data.find(s) == this->data.end()){
-		return false;
-	}
-	else{
+	if(this->data.find(s) != this->data.end()){
 		return true;
 	}
+	if(this->replicadata.find(s) != this->replicadata.end()){
+		return true;
+	}
+	return false;
+}
+
+void Node::storereplica(long long int id, string s){
+	this->replicadata[s] = id;
+}
+
+void Node::deletereplica(string s){
+	this->replicadata.erase(s);
+}
+
+vector<pair<string,long long int>> Node::getreplicadata(){
+	vector<pair<string,long long int>> result;
+	for(auto i = replicadata.begin();i!=replicadata.end();i++)
+	{
+		result.push_back(make_pair(i->first,i->second));
+	}
+	return result;
+}
+
+long long int Node::replicadatacount(){
+	return replicadata.size();
+}
+
+long long int Node::adoptorphanedreplicas(){
+	long long int newpredid = this->predecessornode.first;
+	long long int myid = this->nodeid;
+	long long int adopted = 0;
+
+	vector<pair<string,long long int>> entries = getreplicadata();
+	for(unsigned int i=0;i<entries.size();i++){
+		string key = entries[i].first;
+		long long int keyid = entries[i].second;
+		bool inrange;
+		if(newpredid < myid){
+			inrange = (newpredid < keyid && keyid <= myid);
+		}
+		else{
+			inrange = !(myid < keyid && keyid <= newpredid);
+		}
+		if(inrange){
+			this->data[key] = keyid;
+			this->replicadata.erase(key);
+			adopted++;
+		}
+	}
+	return adopted;
 }
 
 pair<string,long long int> Node::successordetail(){
-	return make_pair(this->successornode.second.first , this->successornode.second.second);
+	return make_pair(this->successorlist[0].second.first , this->successorlist[0].second.second);
 }
 
 long long int Node::successorid(){
-	return this->successornode.first;
+	return this->successorlist[0].first;
 }
 
 long long int Node::predecessorid(){
@@ -124,7 +199,7 @@ void Node::nodedetails()
 	cout << "Node ip is " << this->nodeip << endl;
 	cout << "Node portno is " << this->nodeportno << endl;
 	cout << "Node nodeid is " << this->nodeid << endl;
-	cout << "Node successornode id is " << this->successornode.first << " ip and port is " << successornode.second.first << " " << successornode.second.second << endl;
+	cout << "Node successornode id is " << this->successorlist[0].first << " ip and port is " << successorlist[0].second.first << " " << successorlist[0].second.second << endl;
 	cout << "Node predecessornode id is " << this->predecessornode.first << " ip and port is " << predecessornode.second.first << " " << predecessornode.second.second << endl;
 }
 
@@ -136,17 +211,15 @@ void Node::updatefingertable(vector<pair<long long int, pair<string,long long in
 	this->finger = newfinger;
 
 	// update successor from first entry of finger table
-	this->successornode.first = finger[0].first;
-	this->successornode.second.first = finger[0].second.first;
-	this->successornode.second.second = finger[0].second.second;
+	this->successorlist[0] = finger[0];
 
 }
 
 void Node::fingertableupdate(){
 
-	long long int succ = this->successornode.first;
-	string ipp = this->successornode.second.first;
-	long long int portt = this->successornode.second.second;
+	long long int succ = this->successorlist[0].first;
+	string ipp = this->successorlist[0].second.first;
+	long long int portt = this->successorlist[0].second.second;
 
 	for(int i=1;i<=4;i++){
 		finger.push_back(make_pair(succ,make_pair(ipp,portt)));
@@ -162,7 +235,7 @@ void Node::fingerdisplay()
 }
 
 long long int Node::findsuccessor(long long int requestid){
-	long long int s = this->successornode.first;
+	long long int s = this->successorlist[0].first;
 	long long int n = this->nodeid;
 
 	if(s == n){

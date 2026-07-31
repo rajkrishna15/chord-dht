@@ -25,6 +25,7 @@ struct threaddetails{
 void senddata(Node *args);
 void changesuccpred(Node *args);
 void changepredsucc(Node *args);
+void replicatekey(Node *args, string key, long long int id);
 // int newconnection(string ip, string portno);
 void *event(void *fd);
 void* NodeServer(void* pointer);
