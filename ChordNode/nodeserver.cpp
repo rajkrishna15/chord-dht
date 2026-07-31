@@ -75,6 +75,35 @@ void changepredsucc(Node *args){
 	close(sockfd);
 }
 
+// copies a just-uploaded key to up to 2 nearby successors, so a search still resolves if the owner dies before
+// the next stabilization cycle. Snapshot-based: doesn't re-replicate existing keys when ring membership changes later.
+void replicatekey(Node *args, string key, long long int id){
+	vector<pair<long long int,pair<string,long long int>>> succlist = args->getsuccessorlist();
+	long long int myid = args->getid();
+	int replicated = 0;
+
+	for(unsigned int i=0;i<succlist.size() && replicated<2;i++){
+		long long int succid = succlist[i].first;
+		if(succid == myid) continue; // skip self-loops in small rings
+
+		pair<string,long long int> ipport = succlist[i].second;
+		int sockfd = newconnection(ipport.first,to_string(ipport.second));
+		if(sockfd == -1){
+			LOG_WARN("connection loss while replicating key to " << ipport.first << ":" << ipport.second);
+			continue;
+		}
+
+		string msg = "replicate " + key + " " + to_string(id);
+		char buffer[64];
+		memset(buffer,'\0',sizeof(buffer));
+		send(sockfd,msg.c_str(),msg.size(),0);
+		recv(sockfd,buffer,sizeof(buffer),0); // wait for ack
+		shutdown(sockfd,0);
+		close(sockfd);
+		replicated++;
+	}
+}
+
 void *event(void *fd){
 	struct threaddetails *nn = (struct threaddetails *)fd;
 
@@ -184,12 +213,17 @@ void *event(void *fd){
 
 			long long int prev = p;
 			
-			pthread_mutex_lock(&lock0); 
+			pthread_mutex_lock(&lock0);
 			args->predecessor(command[1],atoi(command[2].c_str()),n1);
 			pthread_mutex_unlock(&lock0);
 
 			long long int newpred = args->predecessorid();
 			pair<string,long long int> predipport = args->predecessordetail();
+
+			long long int adopted = args->adoptorphanedreplicas();
+			if(adopted > 0){
+				LOG_INFO("adopted " << adopted << " orphaned replica(s) after predecessor change");
+			}
 
 			if(p != -1 && p != newpred){
 
@@ -281,6 +315,7 @@ void *event(void *fd){
 
 		if(condition){
 			args->storedata(requestid,command[1]);
+			replicatekey(args,command[1],requestid);
 		}
 		else{
 
@@ -356,6 +391,28 @@ void *event(void *fd){
 		args->fingersuccessor(command[1],atoi(command[2].c_str()),atoi(command[3].c_str())); //ip //port // id
 		args->nodedetails();
 		args->fingerdisplay();
+	}
+
+	else if(command[0] == "ping"){
+		string msg = "pong";
+		send(clientsockfd,msg.c_str(),msg.size(),0);
+	}
+
+	else if(command[0] == "getsuccessorlist"){
+		vector<pair<long long int,pair<string,long long int>>> succlist = args->getsuccessorlist();
+		string msg = "";
+		for(unsigned int i=0;i<succlist.size();i++){
+			if(i>0) msg += " ";
+			msg += to_string(succlist[i].first) + " " + succlist[i].second.first + " " + to_string(succlist[i].second.second);
+		}
+		send(clientsockfd,msg.c_str(),msg.size(),0);
+	}
+
+	else if(command[0] == "replicate"){
+		long long int id = atoi(command[2].c_str());
+		args->storereplica(id,command[1]);
+		string ack = "ack";
+		send(clientsockfd,ack.c_str(),ack.size(),0);
 	}
 
 	return NULL;
