@@ -200,12 +200,11 @@ void *stable(void *fd){
 		int newsockfd = newconnection(newneighbour.first , to_string(newneighbour.second));
 		if(newsockfd == -1){
 				 LOG_WARN("connection loss while notifying successor " << newneighbour.first << ":" << newneighbour.second);
-			}
-
-		string notify = "notify " + args->getip() + " " + to_string(args->getnodeportno()) + " " + to_string(n);
-		send(newsockfd,notify.c_str(),notify.size(),0);
-		shutdown(newsockfd,0);
-		close(newsockfd);
+		}else{
+			string notify = "notify " + args->getip() + " " + to_string(args->getnodeportno()) + " " + to_string(n);
+			send(newsockfd,notify.c_str(),notify.size(),0);
+			close(newsockfd);
+		}
 
 		// pull-and-extend: ask the (possibly just-updated) successor for its own successor list, so ours
 		// refills back up to SUCCESSOR_LIST_SIZE after a failover

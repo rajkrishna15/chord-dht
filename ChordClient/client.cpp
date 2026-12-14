@@ -1,3 +1,4 @@
+#include <csignal>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@
 using namespace std;
 
 int main(){
+	std::signal(SIGPIPE, SIG_IGN); // A disconnected peer must not terminate the process.
 
 	string msg;
 	string ip;
@@ -39,6 +41,7 @@ int main(){
 			return 0;
 		}
 		int sockfd = newconnection(ip,port);
+		if(sockfd < 0) continue;
 		send(sockfd,msg.c_str(),msg.size(),0);
 		char buffer[200];
 		memset(buffer,'\0',sizeof(buffer));

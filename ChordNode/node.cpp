@@ -1,3 +1,4 @@
+#include <csignal>
 #include <iostream>
 #include <vector>
 #include <cstdlib>
@@ -76,6 +77,11 @@ static void dojoin(Node &currentnode, string iptojoin, string porttojoin){
 	}
 	vector<string> cc = splitcommand(succid);
 
+	if(cc.size() < 3){
+		close(sockfd);
+		LOG_WARN("missing successor reply while joining");
+		return;
+	}
 	string temp1 = cc[0];
 	string temp2 = cc[2];
 	currentnode.successor(cc[1],atoi(temp2.c_str()),atoi(temp1.c_str()));
@@ -103,6 +109,7 @@ static void dojoin(Node &currentnode, string iptojoin, string porttojoin){
 
 int main(int argc, char *argv[])
 {
+	std::signal(SIGPIPE, SIG_IGN); // A disconnected peer must not terminate the process.
 	// non-interactive startup for container use: no TTY to type "Enter Node IP" prompts into
 	//   ./node <ip> <port> create_ring
 	//   ./node <ip> <port> join <joinip> <joinport>

@@ -1,3 +1,5 @@
+#include <cerrno>
+#include <memory>
 #include "nodeserver.h"
 #include "util.h"
 #include "log.h"
@@ -13,6 +15,7 @@ void senddata(Node *args){
 	int sockfd = newconnection(ipport.first,to_string(ipport.second));
 	if(sockfd == -1){
 				 LOG_WARN("connection loss while sending data to successor " << ipport.first << ":" << ipport.second);
+		return;
 	}
 
 	string start= "startdownload";
@@ -34,6 +37,7 @@ void senddata(Node *args){
 	}
 	string ack = "done";
 	send(sockfd,ack.c_str(),ack.size(),0);
+	close(sockfd);
 
 }
 
@@ -48,6 +52,7 @@ void changesuccpred(Node *args){
 	int sockfd = newconnection(succipport.first,to_string(succipport.second));
 	if(sockfd == -1){
 		 LOG_WARN("connection loss while notifying successor " << succipport.first << ":" << succipport.second << " of predecessor change");
+		return;
 	}
 
 	string msg= "changepred " + predipport.first + " " + to_string(predipport.second) + " " + to_string(predid);
@@ -67,6 +72,7 @@ void changepredsucc(Node *args){
 	int sockfd = newconnection(predipport.first,to_string(predipport.second));
 	if(sockfd == -1){
 				 LOG_WARN("connection loss while notifying predecessor " << predipport.first << ":" << predipport.second << " of successor change");
+		return;
 	}
 
 	string msg= "changesucc " + succipport.first + " " + to_string(succipport.second) + " " + to_string(succid);
@@ -104,36 +110,58 @@ void replicatekey(Node *args, string key, long long int id){
 	}
 }
 
-void *event(void *fd){
-	struct threaddetails *nn = (struct threaddetails *)fd;
+// Check replicas as well as primaries, but visit the ring at most once.
+// A hop budget also bounds loops that bypass the origin during stabilization.
+static string searchRing(Node *node, const vector<string> &command){
+	const int maxNodes = 1 << 4; // 4-bit identifier space
+	const bool forwarded = command[0] == "search_next";
+	if(command.size() != (forwarded ? 4u : 2u)) return "INVALID_SEARCH";
 
-	int clientsockfd = nn->socketfd;
-	Node *args = nn->currentnode;
-	
+	const string &key = command[1];
+	if(node->search(key)){
+		return node->getip() + " " + to_string(node->getnodeportno());
+	}
+
+	const string origin = forwarded ? command[2] :
+		node->getip() + ":" + to_string(node->getnodeportno());
+	int remaining = maxNodes;
+	if(forwarded){
+		istringstream budget(command[3]);
+		if(!(budget >> remaining) || !budget.eof() || remaining < 1 || remaining >= maxNodes)
+			return "INVALID_SEARCH";
+	}
+
+	auto next = node->successordetail();
+	if(next.first + ":" + to_string(next.second) == origin) return "NOT_FOUND";
+	if(remaining == 1) return "SEARCH_UNAVAILABLE";
+
+	int fd = newconnection(next.first, to_string(next.second));
+	if(fd < 0) return "SEARCH_UNAVAILABLE";
+
+	string request = "search_next " + key + " " + origin + " " + to_string(remaining - 1);
+	char reply[200];
+	ssize_t count = -1;
+	if(send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size())){
+		count = recv(fd, reply, sizeof(reply), 0);
+	}
+	close(fd);
+	return count > 0 ? string(reply, count) : "SEARCH_UNAVAILABLE";
+}
+
+static void handleRequest(Node *args, int clientsockfd){
 	char buffer[1024];
-	memset(buffer,'\0',sizeof(buffer));
-	recv(clientsockfd,buffer,sizeof(buffer), 0);
-	string input="";
-	int i=0;
-	while(buffer[i] != '\0'){
-		input = input + buffer[i];
-		i++;
-	}
+	ssize_t received = recv(clientsockfd, buffer, sizeof(buffer), 0);
+	if(received <= 0) return;
+	vector<string> command = splitcommand(string(buffer, received));
+	if(command.empty()) return;
 
-	vector<string> command = splitcommand(input);
-	while(command.size() == 0) //return NULL;
-	{
-		return NULL;
-	}
-	// if(command.size() == 0) return NULL;
-	// recv command is "findsuccessor nodeid"
-	
 	if(command[0] == "findsuccessor"){
 		long long int rid = atoi(command[1].c_str());
 		long long int result = args->findsuccessor(rid);
 		if(result == -1){
 			pair<long long int,pair<string,long long int>> findpre = args->findpred(rid);
 			int newsockfd = newconnection(findpre.second.first, to_string(findpre.second.second));
+			if(newsockfd == -1) return;
 
 			string commandtosend = "findsuccessor " + to_string(rid); // command to be send to listner "findsuccessor nodeid"
 			char buffer[1024];
@@ -158,8 +186,6 @@ void *event(void *fd){
 			r = r + " " + otherdetails.first + " " + to_string(otherdetails.second);
 			send(clientsockfd,r.c_str(),r.size(),0);	
 		}
-		shutdown(clientsockfd,0);
-		close(clientsockfd);
 				
 	}
 
@@ -263,6 +289,7 @@ void *event(void *fd){
 					int newsockfd = newconnection(predipport.first,to_string(predipport.second));
 					if(newsockfd == -1){
 				 		LOG_WARN("connection loss while migrating data to new predecessor " << predipport.first << ":" << predipport.second);
+						return;
 					}
 					string startmsg = "startdownload";
 					send(newsockfd,startmsg.c_str(),startmsg.size(),0); // start msg sended to newpredecessor
@@ -324,37 +351,17 @@ void *event(void *fd){
 			int newsockfd = newconnection(ipport.first,to_string(ipport.second));
 			if(newsockfd == -1){
 				 LOG_WARN("connection loss while forwarding upload to successor " << ipport.first << ":" << ipport.second);
+				return;
 			}
 			string msg = "upload " + command[1];
 			send(newsockfd,msg.c_str(),msg.size(),0);
-
+			close(newsockfd);
 		}	
 	}
 
-	else if(command[0] == "search"){
-		bool found = args->search(command[1]); // search string in database 
-
-		if(found){
-			string msg = args->getip() + " " + to_string(args->getnodeportno());
-			send(clientsockfd,msg.c_str(),msg.size(),0);
-		}
-		else{
-			// same request to successor
-			pair<string,long long int> ipport = args->successordetail();
-			int newsockfd = newconnection(ipport.first,to_string(ipport.second));
-			if(newsockfd == -1){
-				 LOG_WARN("connection loss while forwarding search to successor " << ipport.first << ":" << ipport.second);
-			}
-			string msg = "search " + command[1];
-			send(newsockfd,msg.c_str(),msg.size(),0);
-
-			char buffer[200];
-			memset(buffer,'\0',sizeof(buffer));
-			recv(newsockfd,buffer,sizeof(buffer), 0);
-			shutdown(newsockfd,0);
-			close(newsockfd);
-			send(clientsockfd,buffer,sizeof(buffer),0);// send loction to client;
-		}
+	else if(command[0] == "search" || command[0] == "search_next"){
+		string reply = searchRing(args, command);
+		send(clientsockfd, reply.data(), reply.size(), 0);
 	}
 
 	else if(command[0] == "startdownload"){
@@ -365,17 +372,12 @@ void *event(void *fd){
 		while(true){
 
 			char buffer[1024];
-			memset(buffer,'\0',sizeof(buffer));
-
-			recv(clientsockfd,buffer,sizeof(buffer),0);
-			int i=0;
-			string msg="";
-			while(buffer[i] != '\0'){
-				msg = msg + buffer[i];
-				i++;
-			}
+			ssize_t bytes = recv(clientsockfd, buffer, sizeof(buffer), 0);
+			if(bytes <= 0) return;
+			string msg(buffer, bytes);
 			if(msg == "done") break;
 			vector<string> c = splitcommand(msg); // msg will "string id"
+			if(c.size() != 2) return;
 			args->storedata(atoi(c[1].c_str()),c[0]); 
 			send(clientsockfd,ack.c_str(),ack.size(),0);
 		}
@@ -415,48 +417,52 @@ void *event(void *fd){
 		send(clientsockfd,ack.c_str(),ack.size(),0);
 	}
 
+}
+
+// Each worker owns one accepted connection, including on early returns.
+void *event(void *fd){
+	unique_ptr<threaddetails> request(static_cast<threaddetails *>(fd));
+	handleRequest(request->currentnode, request->socketfd);
+	close(request->socketfd);
 	return NULL;
 }
 
-void* NodeServer(void* pointer){ 
-		Node *args = (Node *)pointer;
+void *NodeServer(void *pointer){
+	Node *args = static_cast<Node *>(pointer);
+	int listener = socket(AF_INET, SOCK_STREAM, 0);
+	if(listener < 0){
+		LOG_WARN("failed to open listener");
+		return NULL;
+	}
 
-		long long int portno = args->getnodeportno();
+	sockaddr_in address{};
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = INADDR_ANY;
+	address.sin_port = htons(args->getnodeportno());
+	if(::bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0 ||
+	   listen(listener, 32) < 0){
+		LOG_WARN("failed to bind or listen on port " << args->getnodeportno());
+		close(listener);
+		return NULL;
+	}
 
-		int sockfd;
-		struct sockaddr_in serveraddress , clientaddress;
-		sockfd = socket(AF_INET,SOCK_STREAM,0);// socket created
-		if(sockfd < 0){
-			cout << "error opening socket" << endl;
-			return NULL;
+	while(true){
+		int client = accept(listener, nullptr, nullptr);
+		if(client < 0){
+			if(errno == EINTR) continue;
+			LOG_WARN("accept failed: " << strerror(errno));
+			sleep(1);
+			continue;
 		}
 
-		bzero((char *)&serveraddress,sizeof(serveraddress));
-		serveraddress.sin_family = AF_INET;
-		serveraddress.sin_addr.s_addr = INADDR_ANY; // bind all interfaces — `ip` may be a hostname (e.g. a Docker Compose service name), which inet_addr() can't parse
-		serveraddress.sin_port= htons(portno);
-
-		//bind and start listning
-		if(::bind(sockfd,(struct sockaddr *)&serveraddress, sizeof(serveraddress)) < 0){
-			cout << "error bind socket" << endl;
+		auto *request = new threaddetails{args, client};
+		pthread_t worker;
+		if(pthread_create(&worker, nullptr, event, request) != 0){
+			close(client);
+			delete request;
+			LOG_WARN("failed to start request worker");
+			continue;
 		}
-		listen(sockfd,32);
-
-		int clientsockfd[100];
-		int sockcount=0;
-
-		while(1)
-		{
-			socklen_t clilen = sizeof(clientaddress);
-			clientsockfd[sockcount] = accept(sockfd,(struct sockaddr *)&clientaddress,&clilen);
-			//do all the task given to listener
-			struct threaddetails td;
-			td.currentnode = args;
-			td.socketfd = clientsockfd[sockcount];
-			pthread_t th;
-			pthread_create(&th,NULL,event,(void *)&td);
-			pthread_detach(th);
-			sockcount++;
-			if(sockcount == 99) sockcount = 0;
-		}
+		pthread_detach(worker);
+	}
 }
