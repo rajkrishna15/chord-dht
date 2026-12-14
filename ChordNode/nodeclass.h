@@ -16,6 +16,8 @@ const int REPLICA_COUNT = 2;
 using Peer = pair<long long, pair<string, long long>>;
 using Entries = vector<pair<string, long long>>;
 
+enum class Lookup { Found, Missing, Forward };
+
 class Node{
 private:
 	mutex stateMutex;
@@ -72,7 +74,7 @@ public:
 
 	vector<pair<string,long long int>> getdata();
 
-	bool search(string s);
+	Lookup lookup(const string &key, long long id);
 
 	vector<pair<long long int,pair<string,long long int>>> getsuccessorlist();
 
@@ -113,7 +115,7 @@ public:
 
 	long long int findsuccessor(long long int requestid, Peer &next);
 
-	pair<long long int,pair<string,long long int>> findpred(long long int s);
+	Peer nextHop(long long target, Peer &successor);
 };
 
 #endif

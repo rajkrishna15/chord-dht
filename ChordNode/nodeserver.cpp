@@ -108,15 +108,29 @@ void replicatekey(Node *args, string key, long long int id){
 	}
 }
 
-// Check replicas as well as primaries, but visit the ring at most once.
-// A hop budget also bounds loops that bypass the origin during stabilization.
+// Try the successor only when the shortcut cannot connect. Once a request
+// has been sent, a failed reply does not tell us whether a write happened.
+static int connectNextHop(Node *node, long long target){
+	Peer successor;
+	auto next = node->nextHop(target, successor);
+	if(next.first == node->getid()) return -1;
+	int fd = newconnection(next.second.first, to_string(next.second.second));
+	if(fd < 0 && next != successor){
+		fd = newconnection(successor.second.first, to_string(successor.second.second));
+	}
+	return fd;
+}
+
 static string searchRing(Node *node, const vector<string> &command){
 	const int maxNodes = 1 << 4; // 4-bit identifier space
 	const bool forwarded = command[0] == "search_next";
 	if(command.size() != (forwarded ? 4u : 2u)) return "INVALID_SEARCH";
 
 	const string &key = command[1];
-	if(node->search(key)){
+	long long id = gethash(key);
+	auto result = node->lookup(key, id);
+	if(result == Lookup::Missing) return "NOT_FOUND";
+	if(result == Lookup::Found){
 		return node->getip() + " " + to_string(node->getnodeportno());
 	}
 
@@ -129,11 +143,10 @@ static string searchRing(Node *node, const vector<string> &command){
 			return "INVALID_SEARCH";
 	}
 
-	auto next = node->successordetail();
-	if(next.first + ":" + to_string(next.second) == origin) return "NOT_FOUND";
-	if(remaining == 1) return "SEARCH_UNAVAILABLE";
+	if(remaining == 1 || (forwarded && origin == node->getip() + ":" + to_string(node->getnodeportno())))
+		return "SEARCH_UNAVAILABLE";
 
-	int fd = newconnection(next.first, to_string(next.second));
+	int fd = connectNextHop(node, id);
 	if(fd < 0) return "SEARCH_UNAVAILABLE";
 
 	string request = "search_next " + key + " " + origin + " " + to_string(remaining - 1);
@@ -148,11 +161,9 @@ static string searchRing(Node *node, const vector<string> &command){
 
 static const string uploadAck = "File Uploaded to Server";
 
-static bool forwardUpload(Node *node, const string &key, int remaining){
-	auto next = node->successorSnapshot();
-	if(remaining <= 1 || next.first == node->getid()) return false;
-
-	int fd = newconnection(next.second.first, to_string(next.second.second));
+static bool forwardUpload(Node *node, const string &key, long long id, int remaining){
+	if(remaining <= 1) return false;
+	int fd = connectNextHop(node, id);
 	if(fd < 0) return false;
 
 	// Only a complete confirmation from the owner counts as success.
@@ -185,7 +196,7 @@ static void handleUpload(Node *node, int fd, const vector<string> &command){
 
 	long long id = gethash(key);
 	bool local = node->storeIfOwned(id, key);
-	bool confirmed = local || forwardUpload(node, key, remaining);
+	bool confirmed = local || forwardUpload(node, key, id, remaining);
 	const string reply = confirmed ? uploadAck : "UPLOAD_UNCONFIRMED";
 	send(fd, reply.data(), reply.size(), 0);
 	shutdown(fd, SHUT_WR);
@@ -211,10 +222,7 @@ static void handleRequest(Node *args, int clientsockfd){
 		Peer successor;
 		long long int result = args->findsuccessor(rid, successor);
 		if(result == -1){
-			// During stabilization the fingers can still point back to this node.
-			auto finger = args->findpred(rid);
-			auto next = finger.first == args->getid() ? args->successordetail() : finger.second;
-			int newsockfd = newconnection(next.first, to_string(next.second));
+			int newsockfd = connectNextHop(args, rid);
 			if(newsockfd == -1) return;
 
 			string commandtosend = "findsuccessor " + to_string(rid); // command to be send to listner "findsuccessor nodeid"

@@ -31,7 +31,10 @@ predecessor changes it migrates over any keys that now belong to the new
 neighbor. That loop is basically the whole reason the ring can heal itself
 as nodes join and leave.
 
-The receiving node hashes an upload and forwards it clockwise to the owner.
+Uploads and searches use the finger table to skip nodes. Each hop chooses
+the furthest finger clockwise up to the key's hash. If no finger improves
+on the immediate successor or the shortcut cannot connect, the request
+goes to the successor.
 The owner copies the key to up to two successors. During stabilization,
 each node fetches the primary keys of its two nearest predecessors to fill
 gaps and discard replicas outside its range. An incomplete refresh leaves
@@ -167,7 +170,7 @@ the key in memory. Replication happens separately. `UPLOAD_UNCONFIRMED`
 means the client could not confirm the write. Retrying the same key is safe.
 Use a single word for the key or the server returns `INVALID_UPLOAD`.
 `search <string>` returns the `ip port` of a node holding the key, or
-`NOT_FOUND` after a full trip around the ring. `exit` quits.
+`NOT_FOUND` when the owner has no matching key. `exit` quits.
 
 ### Local multi-node demo
 
@@ -218,17 +221,20 @@ down` tears everything down.
 
 ## Testing
 
-No automated test suite here — it's a small demo/learning project, so
-correctness is best checked by actually running a ring:
+With Python 3.8+ installed, CMake registers the integration suite with
+CTest. No Python packages or Docker containers are required.
 
-1. Build, start 2+ nodes, and give them ~10 seconds to stabilize —
-   `display` on each should show it pointing at real neighbors, not itself.
-2. Upload a couple of strings from a client and search for them; the
-   reported owner should be consistent across repeated searches.
-3. `data_display` on each node to see which one actually holds which key.
-4. `leave` a node and confirm its data shows up on its former successor's
-   `data_display`.
+```sh
+cmake -B build -DBUILD_TESTING=ON
+cmake --build build
+(cd build && ctest --output-on-failure)
+```
 
-Worth knowing if you're scripting against any of this: most commands print
-immediately, but stabilization runs on a timer, so give it a few seconds
-after `join` before trusting `display`/`fingertable` output.
+The suite starts up to five local nodes on temporary ports and connects
+over loopback. The nodes listen on all interfaces, so run the tests on
+a trusted network. Allow a few minutes for the ring to stabilize between
+membership changes.
+
+The tests cover the interactive client, duplicate joins, key migration,
+replica placement, finger routing, concurrent uploads and searches across
+all 16 hash IDs, an owner crash, and a graceful departure.
