@@ -277,7 +277,11 @@ void *stable(void *fd){
 			}
 		}
 
-		refreshReplicas(args);
+		try{
+			refreshReplicas(args);
+		}catch(const std::runtime_error &error){
+			LOG_ERROR("replica storage failure: " << error.what());
+		}
 		fixfinger(fd);
 		sleep(5);
 	}

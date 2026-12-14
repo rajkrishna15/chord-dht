@@ -31,7 +31,7 @@ static void docreatering(Node &currentnode){
 	log_set_nodeid(id);
 	currentnode.setringstatus();
 	currentnode.successor(myip,portno,id);
-	currentnode.predecessor("",-1,-1);
+	currentnode.createSingleton();
 
 	currentnode.fingertableupdate();
 
@@ -106,7 +106,7 @@ static void dojoin(Node &currentnode, string iptojoin, string porttojoin){
 	LOG_INFO("joined ring via " << iptojoin << ":" << porttojoin);
 }
 
-int main(int argc, char *argv[])
+int main(int argc, char *argv[]) try
 {
 	std::signal(SIGPIPE, SIG_IGN); // A disconnected peer must not terminate the process.
 	// non-interactive startup for container use: no TTY to type "Enter Node IP" prompts into
@@ -235,4 +235,7 @@ int main(int argc, char *argv[])
 	exit(0); // avoid destroying the stack-allocated currentnode while detached threads still hold a pointer to it
 
 
+}catch(const std::runtime_error &error){
+	LOG_ERROR("cannot open node storage: " << error.what());
+	return EXIT_FAILURE;
 }

@@ -201,7 +201,7 @@ static void handleUpload(Node *node, int fd, const vector<string> &command){
 	send(fd, reply.data(), reply.size(), 0);
 	shutdown(fd, SHUT_WR);
 
-	// The acknowledgement covers the in-memory primary. Backups are best effort.
+	// The acknowledgement covers the committed primary. Backups are best effort.
 	if(local) replicatekey(node, key, id);
 }
 
@@ -383,7 +383,12 @@ static void handleRequest(Node *args, int clientsockfd){
 // Each worker owns one accepted connection, including on early returns.
 void *event(void *fd){
 	unique_ptr<threaddetails> request(static_cast<threaddetails *>(fd));
-	handleRequest(request->currentnode, request->socketfd);
+	try{
+		handleRequest(request->currentnode, request->socketfd);
+	}catch(const std::runtime_error &error){
+		// Close without acknowledging a write that failed to commit.
+		LOG_ERROR("storage failure: " << error.what());
+	}
 	close(request->socketfd);
 	return NULL;
 }
@@ -396,6 +401,9 @@ void *NodeServer(void *pointer){
 		return NULL;
 	}
 
+	// Permit an immediate restart while earlier TCP connections are in TIME_WAIT.
+	int reuse = 1;
+	setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
 	address.sin_addr.s_addr = INADDR_ANY;
