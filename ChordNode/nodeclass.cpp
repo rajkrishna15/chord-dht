@@ -184,15 +184,13 @@ vector<pair<string,long long int>> Node::getdata(){
 	return result;
 }
 
-bool Node::search(string s){
+Lookup Node::lookup(const string &key, long long id){
 	lock_guard<mutex> guard(stateMutex);
-	if(this->data.find(s) != this->data.end()){
-		return true;
+	if(data.count(key) || replicadata.count(key)) return Lookup::Found;
+	if(predecessornode.first == -1){
+		return successorlist.front().first == nodeid ? Lookup::Missing : Lookup::Forward;
 	}
-	if(this->replicadata.find(s) != this->replicadata.end()){
-		return true;
-	}
-	return false;
+	return inRange(id, predecessornode.first, nodeid) ? Lookup::Missing : Lookup::Forward;
 }
 
 Entries Node::primarySnapshot(Peer &predecessor){
@@ -348,45 +346,19 @@ long long int Node::findsuccessor(long long int requestid, Peer &next){
 	}
 }
 
-pair<long long int,pair<string,long long int>> Node::findpred(long long int s){
+Peer Node::nextHop(long long target, Peer &successor){
 	lock_guard<mutex> guard(stateMutex);
-
-	long long int n = nodeid;
-
-	for(int i=3;i>=0;i--)
-	{
-		bool condition = false;
-		long long int x = this->finger[i].first;
-		pair<string, long long int> ipport = this->finger[i].second;
-
-		if(n == s && x==n){
-			condition = false;
-		}
-		else if(n < s){
-			if(n < x && x < s){
-				condition = true;
-			}
-			else{
-				condition = false;
-			}
-		}
-		else if(n > s){
-			if(!(s <= x && x<=n)){
-				condition = true;
-			}
-			else{
-				condition = false;
-			}
-		}
-		else{
-			condition = true;
-		}
-
-		if(condition){
-			return make_pair(x,make_pair(ipport.first,ipport.second));
-		}
-
+	successor = successorlist.front();
+	if(successor.first == nodeid || target == nodeid || inRange(target, nodeid, successor.first)){
+		return successor;
 	}
 
-	return make_pair(n,make_pair(nodeip,nodeportno));
+	// Fingers may be stale or out of order. Only take a shortcut that moves
+	// farther clockwise than the current best hop without passing the key.
+	Peer best = successor;
+	for(const auto &entry : finger){
+		if(best.first == target) break;
+		if(inRange(entry.first, best.first, target)) best = entry;
+	}
+	return best;
 }

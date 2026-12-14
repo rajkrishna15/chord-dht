@@ -31,7 +31,10 @@ predecessor changes it migrates over any keys that now belong to the new
 neighbor. That loop is basically the whole reason the ring can heal itself
 as nodes join and leave.
 
-The receiving node hashes an upload and forwards it clockwise to the owner.
+Uploads and searches use the finger table to skip nodes. Each hop chooses
+the furthest finger clockwise up to the key's hash. If no finger improves
+on the immediate successor or the shortcut cannot connect, the request
+goes to the successor.
 The owner copies the key to up to two successors. During stabilization,
 each node fetches the primary keys of its two nearest predecessors to fill
 gaps and discard replicas outside its range. An incomplete refresh leaves
@@ -167,7 +170,7 @@ the key in memory. Replication happens separately. `UPLOAD_UNCONFIRMED`
 means the client could not confirm the write. Retrying the same key is safe.
 Use a single word for the key or the server returns `INVALID_UPLOAD`.
 `search <string>` returns the `ip port` of a node holding the key, or
-`NOT_FOUND` after a full trip around the ring. `exit` quits.
+`NOT_FOUND` when the owner has no matching key. `exit` quits.
 
 ### Local multi-node demo
 
