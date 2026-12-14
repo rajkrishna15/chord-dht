@@ -15,11 +15,12 @@ services:
 
   node2:
     build: .
-    command: ["./node", "node2", "10000", "join", "node0", "10000"]
+    # node2:10015 hashes to ID 5. On port 10000 it shares ID 9 with node1.
+    command: ["./node", "node2", "10015", "join", "node0", "10000"]
     depends_on:
       - node0
     ports:
-      - "10002:10000"
+      - "10002:10015"
 
   node3:
     build: .

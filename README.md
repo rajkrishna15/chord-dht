@@ -111,7 +111,10 @@ Enter Node Portno
 $ join 127.0.0.1 10000
 ```
 
-Repeat for however many nodes you want, each joining any existing member.
+Each node needs a unique ID. If the join lookup finds that another node
+already owns the ID, restart the joining node with a different port.
+Let the ring stabilize between joins. Simultaneous joins can both see
+the same ID as available.
 
 Node commands:
 
@@ -187,6 +190,8 @@ Compose service name (Docker's embedded DNS resolves `node0` to the right
 container — that's also why `NodeServer` binds all interfaces rather than a
 parsed IP literal, since a hostname isn't something you can `inet_addr()`).
 Ring ports are published to the host as `10000`–`10003`.
+Inside Compose, connect to `node2` on port `10015` and the other nodes on
+port `10000`. This gives the four nodes distinct, evenly spaced ring IDs.
 
 To actually use it:
 

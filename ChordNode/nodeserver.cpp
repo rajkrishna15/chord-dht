@@ -157,10 +157,17 @@ static void handleRequest(Node *args, int clientsockfd){
 
 	if(command[0] == "findsuccessor"){
 		long long int rid = atoi(command[1].c_str());
+		if(rid == args->getid()){
+			string reply = to_string(rid) + " " + args->getip() + " " + to_string(args->getnodeportno());
+			send(clientsockfd, reply.data(), reply.size(), 0);
+			return;
+		}
 		long long int result = args->findsuccessor(rid);
 		if(result == -1){
-			pair<long long int,pair<string,long long int>> findpre = args->findpred(rid);
-			int newsockfd = newconnection(findpre.second.first, to_string(findpre.second.second));
+			// During stabilization the fingers can still point back to this node.
+			auto finger = args->findpred(rid);
+			auto next = finger.first == args->getid() ? args->successordetail() : finger.second;
+			int newsockfd = newconnection(next.first, to_string(next.second));
 			if(newsockfd == -1) return;
 
 			string commandtosend = "findsuccessor " + to_string(rid); // command to be send to listner "findsuccessor nodeid"
