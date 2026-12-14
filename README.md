@@ -162,7 +162,10 @@ $ search operatingsystem
 127.0.0.1 10001
 ```
 
-`upload <string>` hashes and stores the string on the owning node.
+`upload <string>` returns `File Uploaded to Server` once the owner stores
+the key in memory. Replication happens separately. `UPLOAD_UNCONFIRMED`
+means the client could not confirm the write. Retrying the same key is safe.
+Use a single word for the key or the server returns `INVALID_UPLOAD`.
 `search <string>` returns the `ip port` of a node holding the key, or
 `NOT_FOUND` after a full trip around the ring. `exit` quits.
 

@@ -125,7 +125,10 @@ static bool inRange(long long id, long long start, long long end){
 
 bool Node::storeIfOwned(long long id, const string &key){
 	lock_guard<mutex> guard(stateMutex);
-	if(!inRange(id, predecessornode.first, nodeid)) return false;
+	if(predecessornode.first == -1){
+		// Only a singleton can claim the whole ring before its first notification.
+		if(successorlist.front().first != nodeid) return false;
+	}else if(!inRange(id, predecessornode.first, nodeid)) return false;
 	replicadata.erase(key);
 	data[key] = id;
 	return true;
