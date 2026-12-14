@@ -34,3 +34,16 @@ add_custom_target(script
 	WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 	DEPENDS node client
 )
+
+include(CTest)
+if(BUILD_TESTING)
+	find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
+	if(Python3_Interpreter_FOUND)
+		add_test(NAME chord.integration
+			COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py"
+			        $<TARGET_FILE:node> $<TARGET_FILE:client>)
+		set_tests_properties(chord.integration PROPERTIES TIMEOUT 300)
+	else()
+		message(STATUS "Python 3.8+ unavailable, skipping Chord integration tests")
+	endif()
+endif()
