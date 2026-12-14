@@ -1,12 +1,16 @@
 services:
   node0:
     build: .
+    volumes:
+      - node0-data:/app/.chord-data
     command: ["./node", "node0", "10000", "create_ring"]
     ports:
       - "10000:10000"
 
   node1:
     build: .
+    volumes:
+      - node1-data:/app/.chord-data
     command: ["./node", "node1", "10000", "join", "node0", "10000"]
     depends_on:
       - node0
@@ -15,6 +19,8 @@ services:
 
   node2:
     build: .
+    volumes:
+      - node2-data:/app/.chord-data
     # node2:10015 hashes to ID 5. On port 10000 it shares ID 9 with node1.
     command: ["./node", "node2", "10015", "join", "node0", "10000"]
     depends_on:
@@ -24,6 +30,8 @@ services:
 
   node3:
     build: .
+    volumes:
+      - node3-data:/app/.chord-data
     command: ["./node", "node3", "10000", "join", "node0", "10000"]
     depends_on:
       - node0
@@ -38,3 +46,9 @@ services:
       - node1
       - node2
       - node3
+
+volumes:
+  node0-data:
+  node1-data:
+  node2-data:
+  node3-data:

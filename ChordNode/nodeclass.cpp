@@ -1,6 +1,10 @@
 #include "nodeclass.h"
+#include "util.h"
 
-Node::Node(string ip,int portno){
+Node::Node(string ip,int portno) : storage(ip, portno){
+	// Treat recovered keys as backups until the first predecessor notification
+	// establishes the range this node owns in the new ring.
+	for(const auto &key : storage.load()) replicadata[key] = gethash(key);
 	this->nodeip = ip;
 	this->nodeportno = portno;
 	connectedtoring = false;
@@ -89,6 +93,12 @@ void Node::successorlistdisplay(){
 	}
 }
 
+void Node::createSingleton(){
+	lock_guard<mutex> guard(stateMutex);
+	predecessornode = {nodeid, {nodeip, nodeportno}};
+	adoptOrphanedReplicasLocked();
+}
+
 void Node::predecessor(string ip,long long int portno,long long int id){
 	lock_guard<mutex> guard(stateMutex);
 
@@ -129,6 +139,7 @@ bool Node::storeIfOwned(long long id, const string &key){
 		// Only a singleton can claim the whole ring before its first notification.
 		if(successorlist.front().first != nodeid) return false;
 	}else if(!inRange(id, predecessornode.first, nodeid)) return false;
+	storage.put(key);
 	replicadata.erase(key);
 	data[key] = id;
 	return true;
@@ -147,6 +158,8 @@ bool Node::acceptPredecessor(const Peer &candidate, long long &previous,
 		for(auto it = data.begin(); it != data.end(); ){
 			if(inRange(it->second, previous, id)){
 				outgoing.push_back(*it);
+				// We are the new owner's successor. Retain its key as a replica.
+				replicadata.insert(*it);
 				it = data.erase(it);
 			}else{
 				++it;
@@ -171,6 +184,7 @@ void Node::datadisplay(){
 void Node::deletedata(string s){
 	lock_guard<mutex> guard(stateMutex);
 	// cout<<"deletedata called "<< s <<endl;
+	if(data.count(s)) storage.erase(s);
 	this->data.erase(s);
 }
 
@@ -207,23 +221,30 @@ void Node::reconcileReplicas(const Peer &expected, long long boundary, const Ent
 	// so uploads received while the snapshots were in flight are preserved.
 	for(auto it = replicadata.begin(); it != replicadata.end(); ){
 		if(!inRange(it->second, boundary, expected.first)){
+			storage.erase(it->first);
 			it = replicadata.erase(it);
 		}else{
 			++it;
 		}
 	}
 	for(const auto &entry : copies){
-		if(!data.count(entry.first)) replicadata.insert(entry);
+		if(!data.count(entry.first) && !replicadata.count(entry.first)){
+			storage.put(entry.first);
+			replicadata.insert(entry);
+		}
 	}
 }
 
 void Node::storereplica(long long int id, string s){
 	lock_guard<mutex> guard(stateMutex);
-	if(!data.count(s)) replicadata[s] = id;
+	if(data.count(s) || replicadata.count(s)) return;
+	storage.put(s);
+	replicadata[s] = id;
 }
 
 void Node::deletereplica(string s){
 	lock_guard<mutex> guard(stateMutex);
+	if(replicadata.count(s)) storage.erase(s);
 	this->replicadata.erase(s);
 }
 
@@ -288,6 +309,7 @@ void Node::nodedetails()
 
 void Node::storedata(long long int id, string s){
 	lock_guard<mutex> guard(stateMutex);
+	storage.put(s);
 	replicadata.erase(s);
 	this->data[s] = id;
 }

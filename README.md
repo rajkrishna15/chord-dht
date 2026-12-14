@@ -62,7 +62,8 @@ timestamps and levels, e.g.:
 ```
 ChordNode/    node.cpp (entry point), nodeclass.* (ring state), nodeserver.*
               (socket listener + command handling), nodesync.* (stabilization
-              thread), util.* (hashing, socket helpers), log.* (logging)
+              thread), storage.* (SQLite), util.* (hashing, socket helpers),
+              log.* (logging)
 ChordClient/  client.cpp (entry point), clientutil.* (socket helpers)
 CMakeLists.txt        build definition
 Dockerfile            multi-stage build for a containerized node/client image
@@ -77,11 +78,11 @@ files/                output of port_map_finder.cpp, not read at runtime
 
 ## Requirements
 
-CMake 3.16+, a C++11 compiler, OpenSSL (used for SHA-1), and pthreads/BSD
+CMake 3.16+, a C++11 compiler, OpenSSL, SQLite 3, and pthreads/BSD
 sockets — so Linux or macOS. Hasn't been tried on Windows.
 
 On macOS: `brew install openssl@3` (plain Apple Clang is fine, no need for a
-separate GCC). On Linux: `sudo apt install libssl-dev build-essential` or
+separate GCC). On Linux: `sudo apt install libssl-dev libsqlite3-dev build-essential` or
 your distro's equivalent.
 
 ## Build
@@ -165,12 +166,27 @@ $ search operatingsystem
 127.0.0.1 10001
 ```
 
-`upload <string>` returns `File Uploaded to Server` once the owner stores
-the key in memory. Replication happens separately. `UPLOAD_UNCONFIRMED`
+`upload <string>` returns `File Uploaded to Server` once the owner commits
+the key to SQLite. Replication happens separately. `UPLOAD_UNCONFIRMED`
 means the client could not confirm the write. Retrying the same key is safe.
 Use a single word for the key or the server returns `INVALID_UPLOAD`.
 `search <string>` returns the `ip port` of a node holding the key, or
 `NOT_FOUND` when the owner has no matching key. `exit` quits.
+
+### Local storage and restarts
+
+Each node saves its primary and replica keys in
+`.chord-data/<host>-<port>.sqlite3` under its working directory.
+SQLite runs inside the node process. Searches still use in-memory maps.
+
+Restart with the same host, port and data directory to recover keys.
+Use `join` if the ring is still running. After a full shutdown, start
+one node with `create_ring` and have the others rejoin. Nodes rebuild
+ownership and routing information as the ring stabilizes.
+
+Set `CHORD_DATA_DIR` to choose another directory. Use a fresh directory
+for an unrelated ring that reuses the same addresses. If a database
+cannot be opened or read, startup fails instead of silently starting empty.
 
 ### Local multi-node demo
 
@@ -217,7 +233,8 @@ $ upload somekey
 
 `docker compose logs node0` (or any service) shows that node's structured
 log output, useful for watching stabilization converge. `docker compose
-down` tears everything down.
+down` stops the containers and retains each node’s named data volume.
+Adding `--volumes` deletes the stored keys.
 
 ## Testing
 
@@ -237,4 +254,5 @@ membership changes.
 
 The tests cover the interactive client, duplicate joins, key migration,
 replica placement, finger routing, concurrent uploads and searches across
-all 16 hash IDs, an owner crash, and a graceful departure.
+all 16 hash IDs, an owner crash, a graceful departure, restart recovery,
+and database errors. Tests use temporary data directories.

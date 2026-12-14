@@ -1,3 +1,4 @@
+.chord-data/
 build/
 ChordNode/node
 ChordNode/*.o

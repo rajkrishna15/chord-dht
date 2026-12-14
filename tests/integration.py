@@ -2,6 +2,9 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import os
+from pathlib import Path
+import sqlite3
 import socket
 import subprocess
 import sys
@@ -36,6 +39,10 @@ def key_for(target, prefix):
 
 class RingTest(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.data_dir = Path(directory.name)
+        self.env = dict(os.environ, CHORD_DATA_DIR=directory.name)
         self.nodes = {}
         self.ports = {}
 
@@ -47,9 +54,9 @@ class RingTest(unittest.TestCase):
         log.close()
 
     def start(self, node_id):
-        port = port_for(node_id)
+        port = self.ports.get(node_id) or port_for(node_id)
         log = tempfile.TemporaryFile(mode="w+")
-        process = subprocess.Popen([NODE], stdin=subprocess.PIPE, stdout=log,
+        process = subprocess.Popen([NODE], env=self.env, stdin=subprocess.PIPE, stdout=log,
                                    stderr=subprocess.STDOUT, text=True)
         self.addCleanup(self.stop, process, log)
         command = f"join {HOST} {self.ports[2]}" if self.nodes else "create_ring"
@@ -109,6 +116,63 @@ class RingTest(unittest.TestCase):
 
         self.eventually(f"{key} on {owner} with replicas {replicas}", check)
 
+    def test_restart(self):
+        self.start(2)
+        key = "user's-key"
+        self.assertEqual(self.request(2, f"upload {key}"), ACK)
+        process, _ = self.nodes.pop(2)
+        process.kill()
+        process.wait(timeout=5)
+        self.start(2)
+        self.check_copies(key, 2, [])
+        self.assertEqual(self.request(2, f"upload {key}"), ACK)
+        self.assertEqual(len(self.request(2, "primary_snapshot").splitlines()), 2)
+
+    def test_ring_restart(self):
+        self.start(2)
+        self.start(6)
+        keys = [(2, 6, key_for(15, "wrap")), (6, 2, key_for(5, "other"))]
+        for owner, replica, key in keys:
+            self.assertEqual(self.request(2, f"upload {key}"), ACK)
+            self.check_copies(key, owner, [replica])
+
+        for process, _ in self.nodes.values():
+            process.kill()
+        for process, _ in self.nodes.values():
+            process.wait(timeout=5)
+        self.nodes.clear()
+
+        self.start(2)
+        # The first node must recover both its primary and its local backup.
+        for _, _, key in keys:
+            self.check_copies(key, 2, [])
+        self.start(6)
+        for owner, replica, key in keys:
+            self.check_copies(key, owner, [replica])
+
+    def test_storage_errors(self):
+        self.start(2)
+        path = self.data_dir / f"{HOST}-{self.ports[2]}.sqlite3"
+        db = sqlite3.connect(path)
+        try:
+            db.execute("BEGIN EXCLUSIVE")
+            client = subprocess.run([CLIENT], input=f"{HOST}\n{self.ports[2]}\nupload blocked\nexit\n",
+                                    capture_output=True, text=True, timeout=10, check=True)
+            self.assertIn("UPLOAD_UNCONFIRMED", client.stdout)
+            self.assertEqual(self.request(2, "search blocked"), "NOT_FOUND")
+        finally:
+            db.close()
+        self.assertEqual(self.request(2, "upload blocked"), ACK)
+
+        port = port_for(6)
+        bad = self.data_dir / f"{HOST}-{port}.sqlite3"
+        bad.write_bytes(b"invalid database")
+        result = subprocess.run([NODE, HOST, str(port), "create_ring"], env=self.env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot open node storage", result.stdout)
+        self.assertEqual(bad.read_bytes(), b"invalid database")
+
     def test_single_node(self):
         self.start(2)
         self.assertEqual(self.request(2, "upload"), "INVALID_UPLOAD")
@@ -121,7 +185,7 @@ class RingTest(unittest.TestCase):
         self.assertIn(f"{HOST} {self.ports[2]}", client.stdout)
 
         duplicate = subprocess.run([NODE, HOST, str(port_for(2)), "join", HOST,
-                                    str(self.ports[2])], timeout=10, capture_output=True, text=True)
+                                    str(self.ports[2])], env=self.env, timeout=10, capture_output=True, text=True)
         self.assertNotEqual(duplicate.returncode, 0)
         self.assertIn("already in use", duplicate.stdout)
         self.assertEqual(self.request(2, "ping"), "pong")

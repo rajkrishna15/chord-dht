@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 #include <mutex>
+#include "storage.h"
 #include <unordered_map>
 #include <vector>
 
@@ -21,6 +22,7 @@ enum class Lookup { Found, Missing, Forward };
 class Node{
 private:
 	mutex stateMutex;
+	KeyStore storage;
 	void setSuccessorLocked(const Peer &replacement);
 	long long adoptOrphanedReplicasLocked();
 
@@ -58,6 +60,7 @@ public:
 
 	void successor(string ip,long long int portno,long long int id);
 
+	void createSingleton();
 	void predecessor(string ip,long long int portno,long long int id);
 
 	Peer successorSnapshot();

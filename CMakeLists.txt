@@ -10,9 +10,11 @@ endif()
 
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
+find_package(SQLite3 REQUIRED)
 
 add_executable(node
 	ChordNode/node.cpp
+	ChordNode/storage.cpp
 	ChordNode/nodeclass.cpp
 	ChordNode/nodeserver.cpp
 	ChordNode/nodesync.cpp
@@ -20,6 +22,11 @@ add_executable(node
 	ChordNode/log.cpp
 )
 target_link_libraries(node PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+if(TARGET SQLite3::SQLite3)
+	target_link_libraries(node PRIVATE SQLite3::SQLite3)
+else()
+	target_link_libraries(node PRIVATE SQLite::SQLite3)
+endif()
 set_target_properties(node PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/ChordNode")
 
 add_executable(client
