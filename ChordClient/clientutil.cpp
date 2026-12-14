@@ -6,7 +6,7 @@ int newconnection(string ip,string portno){
 	struct sockaddr_in serv_addr;
 	struct hostent *server;
 	sockfd = socket(AF_INET,SOCK_STREAM,0);
-	if(sockfd < 0){cout << "Error Opening Socket";}
+	if(sockfd < 0) return -1;
 	server = gethostbyname(ip.c_str());
 	if(server == NULL){
 		cout << "Error Resolving " << ip << " " << portno << endl;
@@ -19,6 +19,7 @@ int newconnection(string ip,string portno){
 	serv_addr.sin_port = htons(port);
 	if(connect(sockfd,(struct sockaddr *)&serv_addr,sizeof(serv_addr))<0){
 		cout << "Error Connecting" << endl;
+		close(sockfd);
 		return -1;
 	}
 	return sockfd;
