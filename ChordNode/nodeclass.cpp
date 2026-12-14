@@ -13,6 +13,7 @@ string Node::getip(){
 
 long long int Node::getid()
 {
+	lock_guard<mutex> guard(stateMutex);
 	return this->nodeid;
 }
 
@@ -21,83 +22,138 @@ long long int Node::getnodeportno(){
 }
 
 bool Node::ringstatus(){
+	lock_guard<mutex> guard(stateMutex);
 	return connectedtoring;
 }
 
 void Node::setid(long long int id){
+	lock_guard<mutex> guard(stateMutex);
 	this->nodeid = id;
 }
 
 void Node::setringstatus()
 {
+	lock_guard<mutex> guard(stateMutex);
 	this->connectedtoring = true;
 }
 
 void Node::setringstatusfalse()
 {
+	lock_guard<mutex> guard(stateMutex);
 	this->connectedtoring = false;
 }
 
 void Node::successor(string ip,long long int portno,long long int id){
+	lock_guard<mutex> guard(stateMutex);
 
-	// pthread_mutex_lock(&lock1);
+	setSuccessorLocked({id, {ip, portno}});
+}
 
-	successorlist[0] = make_pair(id,make_pair(ip,portno));
-
-	// pthread_mutex_unlock(&lock1);
+void Node::setSuccessorLocked(const Peer &replacement){
+	const auto old = successorlist.front();
+	successorlist.front() = replacement;
+	for(auto &entry : finger){
+		if(entry == old) entry = successorlist.front();
+	}
 
 }
 
 vector<pair<long long int,pair<string,long long int>>> Node::getsuccessorlist(){
+	lock_guard<mutex> guard(stateMutex);
 	return successorlist;
 }
 
 void Node::setsuccessorlist(vector<pair<long long int,pair<string,long long int>>> &list){
-	if(list.empty()) return; // never leave this node with no successor at all
+	lock_guard<mutex> guard(stateMutex);
+	if(list.empty() || list.front() != successorlist.front()) return;
 	successorlist = list;
 }
 
-void Node::promotenextsuccessor(){
+void Node::promotenextsuccessor(const Peer &expected){
+	lock_guard<mutex> guard(stateMutex);
+	if(successorlist.front() != expected) return;
 	if(successorlist.size() > 1){
-		successorlist.erase(successorlist.begin());
+		setSuccessorLocked(successorlist[1]);
+		successorlist.erase(successorlist.begin() + 1);
 	}
 	else{
 		// no known live successor left — fall back to self, same end state as a graceful leave down to one node
-		successorlist[0] = make_pair(nodeid,make_pair(nodeip,nodeportno));
+		setSuccessorLocked({nodeid, {nodeip, nodeportno}});
 	}
 }
 
 void Node::successorlistdisplay(){
+	lock_guard<mutex> guard(stateMutex);
 	for(unsigned int i=0;i<successorlist.size();i++){
 		cout << successorlist[i].first << " " << successorlist[i].second.first << " " << successorlist[i].second.second << endl;
 	}
 }
 
 void Node::predecessor(string ip,long long int portno,long long int id){
-
-	// pthread_mutex_lock(&lock0);
+	lock_guard<mutex> guard(stateMutex);
 
 	predecessornode.first = id;
 	predecessornode.second.first = ip;
 	predecessornode.second.second = portno;
-
-	// pthread_mutex_unlock(&lock0);
 }
 
-void Node::fingersuccessor(string ip,long long int portno,long long int id)
-	{
-		pair<long long int, pair<string,long long int>> temp = this->finger[0];
-		for(int i=0;i<4;i++)
-		{
-			if(finger[i].first == temp.first){
-				finger[i].first = id;
-				finger[i].second.first = ip;
-				finger[i].second.second = portno; 
+Peer Node::successorSnapshot(){
+	lock_guard<mutex> guard(stateMutex);
+	return successorlist.front();
+}
+
+Peer Node::predecessorSnapshot(){
+	lock_guard<mutex> guard(stateMutex);
+	return predecessornode;
+}
+
+void Node::clearPredecessorIf(const Peer &expected){
+	lock_guard<mutex> guard(stateMutex);
+	if(predecessornode == expected) predecessornode = {-1, {"", -1}};
+}
+
+bool Node::replaceSuccessorIf(const Peer &expected, const Peer &replacement){
+	lock_guard<mutex> guard(stateMutex);
+	if(successorlist.front() != expected) return false;
+	setSuccessorLocked(replacement);
+	return true;
+}
+
+static bool inRange(long long id, long long start, long long end){
+	return start < end ? start < id && id <= end : id > start || id <= end;
+}
+
+bool Node::storeIfOwned(long long id, const string &key){
+	lock_guard<mutex> guard(stateMutex);
+	if(!inRange(id, predecessornode.first, nodeid)) return false;
+	data[key] = id;
+	return true;
+}
+
+// Select keys under the same lock as ownership changes. The caller sends them afterwards.
+bool Node::acceptPredecessor(const Peer &candidate, long long &previous,
+                             long long &adopted, Entries &outgoing){
+	lock_guard<mutex> guard(stateMutex);
+	previous = predecessornode.first;
+	const auto id = candidate.first;
+	if(previous != -1 && (id == nodeid || !inRange(id, previous, nodeid))) return false;
+	predecessornode = candidate;
+	adopted = adoptOrphanedReplicasLocked();
+	if(previous != -1 && previous != id){
+		for(auto it = data.begin(); it != data.end(); ){
+			if(inRange(it->second, previous, id)){
+				outgoing.push_back(*it);
+				it = data.erase(it);
+			}else{
+				++it;
 			}
 		}
 	}
+	return true;
+}
 
 void Node::datadisplay(){
+	lock_guard<mutex> guard(stateMutex);
 	for(auto i = data.begin();i!=data.end();i++)
 	{
 		cout << i->first << " " << i->second << endl;
@@ -109,11 +165,13 @@ void Node::datadisplay(){
 }
 
 void Node::deletedata(string s){
+	lock_guard<mutex> guard(stateMutex);
 	// cout<<"deletedata called "<< s <<endl;
 	this->data.erase(s);
 }
 
 vector<pair<string,long long int>> Node::getdata(){
+	lock_guard<mutex> guard(stateMutex);
 	vector<pair<string,long long int>> result;
 	for(auto i = data.begin();i!=data.end();i++)
 	{
@@ -123,6 +181,7 @@ vector<pair<string,long long int>> Node::getdata(){
 }
 
 bool Node::search(string s){
+	lock_guard<mutex> guard(stateMutex);
 	if(this->data.find(s) != this->data.end()){
 		return true;
 	}
@@ -133,14 +192,17 @@ bool Node::search(string s){
 }
 
 void Node::storereplica(long long int id, string s){
+	lock_guard<mutex> guard(stateMutex);
 	this->replicadata[s] = id;
 }
 
 void Node::deletereplica(string s){
+	lock_guard<mutex> guard(stateMutex);
 	this->replicadata.erase(s);
 }
 
 vector<pair<string,long long int>> Node::getreplicadata(){
+	lock_guard<mutex> guard(stateMutex);
 	vector<pair<string,long long int>> result;
 	for(auto i = replicadata.begin();i!=replicadata.end();i++)
 	{
@@ -150,52 +212,47 @@ vector<pair<string,long long int>> Node::getreplicadata(){
 }
 
 long long int Node::replicadatacount(){
+	lock_guard<mutex> guard(stateMutex);
 	return replicadata.size();
 }
 
-long long int Node::adoptorphanedreplicas(){
-	long long int newpredid = this->predecessornode.first;
-	long long int myid = this->nodeid;
-	long long int adopted = 0;
-
-	vector<pair<string,long long int>> entries = getreplicadata();
-	for(unsigned int i=0;i<entries.size();i++){
-		string key = entries[i].first;
-		long long int keyid = entries[i].second;
-		bool inrange;
-		if(newpredid < myid){
-			inrange = (newpredid < keyid && keyid <= myid);
-		}
-		else{
-			inrange = !(myid < keyid && keyid <= newpredid);
-		}
-		if(inrange){
-			this->data[key] = keyid;
-			this->replicadata.erase(key);
-			adopted++;
+long long Node::adoptOrphanedReplicasLocked(){
+	long long adopted = 0;
+	for(auto it = replicadata.begin(); it != replicadata.end(); ){
+		if(inRange(it->second, predecessornode.first, nodeid)){
+			data[it->first] = it->second;
+			it = replicadata.erase(it);
+			++adopted;
+		}else{
+			++it;
 		}
 	}
 	return adopted;
 }
 
 pair<string,long long int> Node::successordetail(){
+	lock_guard<mutex> guard(stateMutex);
 	return make_pair(this->successorlist[0].second.first , this->successorlist[0].second.second);
 }
 
 long long int Node::successorid(){
+	lock_guard<mutex> guard(stateMutex);
 	return this->successorlist[0].first;
 }
 
 long long int Node::predecessorid(){
+	lock_guard<mutex> guard(stateMutex);
 	return this->predecessornode.first;
 }
 
 pair<string,long long int> Node::predecessordetail(){
+	lock_guard<mutex> guard(stateMutex);
 	return make_pair(this->predecessornode.second.first , this->predecessornode.second.second);	
 }
 
 void Node::nodedetails()
 {
+	lock_guard<mutex> guard(stateMutex);
 	cout << "Node ip is " << this->nodeip << endl;
 	cout << "Node portno is " << this->nodeportno << endl;
 	cout << "Node nodeid is " << this->nodeid << endl;
@@ -204,18 +261,18 @@ void Node::nodedetails()
 }
 
 void Node::storedata(long long int id, string s){
+	lock_guard<mutex> guard(stateMutex);
 	this->data[s] = id;
 }
 
 void Node::updatefingertable(vector<pair<long long int, pair<string,long long int>>> &newfinger){
-	this->finger = newfinger;
-
-	// update successor from first entry of finger table
-	this->successorlist[0] = finger[0];
-
+	lock_guard<mutex> guard(stateMutex);
+	// A refresh can take seconds. Never restore a successor replaced during the lookup.
+	if(!newfinger.empty() && newfinger.front() == successorlist.front()) finger = newfinger;
 }
 
 void Node::fingertableupdate(){
+	lock_guard<mutex> guard(stateMutex);
 
 	long long int succ = this->successorlist[0].first;
 	string ipp = this->successorlist[0].second.first;
@@ -228,14 +285,17 @@ void Node::fingertableupdate(){
 
 void Node::fingerdisplay()
 {
+	lock_guard<mutex> guard(stateMutex);
 	for(int i=0;i<4;i++)
 	{
 		cout << finger[i].first << " " << finger[i].second.first << " " << finger[i].second.second << endl;
 	}
 }
 
-long long int Node::findsuccessor(long long int requestid){
-	long long int s = this->successorlist[0].first;
+long long int Node::findsuccessor(long long int requestid, Peer &next){
+	lock_guard<mutex> guard(stateMutex);
+	next = successorlist.front();
+	long long int s = next.first;
 	long long int n = this->nodeid;
 
 	if(s == n){
@@ -260,8 +320,9 @@ long long int Node::findsuccessor(long long int requestid){
 }
 
 pair<long long int,pair<string,long long int>> Node::findpred(long long int s){
+	lock_guard<mutex> guard(stateMutex);
 
-	long long int n = this->getid();
+	long long int n = nodeid;
 
 	for(int i=3;i>=0;i--)
 	{
@@ -298,5 +359,5 @@ pair<long long int,pair<string,long long int>> Node::findpred(long long int s){
 
 	}
 
-	return make_pair(n,make_pair(this->getip(),this->getnodeportno()));
+	return make_pair(n,make_pair(nodeip,nodeportno));
 }

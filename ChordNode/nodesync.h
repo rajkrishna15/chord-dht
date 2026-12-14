@@ -1,6 +1,7 @@
 #ifndef __nodesync_H_INCLUDED__
 #define __nodesync_H_INCLUDED__
 
+#include <atomic>
 #include <iostream>
 #include <pthread.h>
 #include <unistd.h>
@@ -17,7 +18,7 @@
 
 using namespace std;
 
-extern bool closeall;
+extern atomic<bool> closeall;
 
 void fixfinger(void *fd);
 // void senddata(Node *args);

@@ -1,6 +1,6 @@
 #include "log.h"
 
-#include <iostream>
+#include <cstdio>
 #include <ctime>
 #include <pthread.h>
 
@@ -44,7 +44,8 @@ void log_set_nodeid(long long int id){
 
 void log_message(LogLevel level, const std::string &msg){
 	pthread_mutex_lock(&g_logmutex);
-	std::cout << "[" << timestamp() << "] [" << levelname(level) << "] [node "
-	          << g_nodeid << " " << g_ip << ":" << g_port << "] " << msg << std::endl;
+	std::fprintf(stdout, "[%s] [%s] [node %lld %s:%lld] %s\n",
+	             timestamp().c_str(), levelname(level), g_nodeid, g_ip.c_str(), g_port, msg.c_str());
+	std::fflush(stdout);
 	pthread_mutex_unlock(&g_logmutex);
 }

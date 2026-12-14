@@ -15,7 +15,7 @@
 
 using namespace std;
 
-bool closeall = true;
+atomic<bool> closeall{true};
 
 static void docreatering(Node &currentnode){
 	if(currentnode.ringstatus() == true){
@@ -119,7 +119,7 @@ int main(int argc, char *argv[])
 
 		log_init(myip,portno);
 
-		Node currentnode = Node(myip,portno);
+		Node currentnode(myip,portno);
 		long long int idd = gethash(myip+":"+to_string(portno));
 		currentnode.setid(idd);
 
@@ -157,7 +157,7 @@ int main(int argc, char *argv[])
 
 	log_init(myip,portno);
 
-	Node currentnode = Node(myip,portno);
+	Node currentnode(myip,portno);
 	long long int idd = gethash(myip+":"+to_string(portno));
 	currentnode.setid(idd);
 
