@@ -15,7 +15,7 @@
 
 using namespace std;
 
-bool closeall = true;
+atomic<bool> closeall{true};
 
 static void docreatering(Node &currentnode){
 	if(currentnode.ringstatus() == true){
@@ -54,7 +54,8 @@ static void dojoin(Node &currentnode, string iptojoin, string porttojoin){
 		return;
 	}
 
-	long long int id = gethash(currentnode.getip() + ":" + to_string(currentnode.getnodeportno()));
+	const long long id = currentnode.getid();
+	log_set_nodeid(id);
 
 	// retry the initial dial — under Docker Compose the target node's listener may not be bound yet even though its container has started
 	int sockfd = connectwithretry(iptojoin,porttojoin);
@@ -63,36 +64,34 @@ static void dojoin(Node &currentnode, string iptojoin, string porttojoin){
 		return;
 	}
 
-	string commandtosend = "findsuccessor " + to_string(id); // command to be send to listner "findsuccessor nodeid"
-
+	string request = "findsuccessor " + to_string(id);
 	char buffer[1024];
-	memset(buffer,'\0',sizeof(buffer));
-	send(sockfd,commandtosend.c_str(),commandtosend.size(),0);
-	recv(sockfd,buffer,sizeof(buffer), 0);
-	string succid="";
-	int i=0;
-	while(buffer[i] != '\0'){
-		succid = succid + buffer[i];
-		i++;
+	ssize_t received = -1;
+	if(send(sockfd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size())){
+		received = recv(sockfd, buffer, sizeof(buffer), 0);
 	}
-	vector<string> cc = splitcommand(succid);
+	close(sockfd);
 
-	if(cc.size() < 3){
-		close(sockfd);
-		LOG_WARN("missing successor reply while joining");
+	istringstream reply(received > 0 ? string(buffer, received) : "");
+	long long successorId;
+	string successorHost;
+	int successorPort;
+	if(!(reply >> successorId >> successorHost >> successorPort)){
+		LOG_WARN("invalid successor reply while joining");
 		return;
 	}
-	string temp1 = cc[0];
-	string temp2 = cc[2];
-	currentnode.successor(cc[1],atoi(temp2.c_str()),atoi(temp1.c_str()));
 
+	// An exact successor match means this position is already occupied.
+	if(successorId == id){
+		LOG_WARN("node ID " << id << " already in use by " << successorHost << ":"
+		         << successorPort << ". Restart with a different port.");
+		return;
+	}
+
+	currentnode.successor(successorHost, successorPort, successorId);
 	currentnode.predecessor("",-1,-1);
-	currentnode.setid(id);
-	log_set_nodeid(id);
 	currentnode.setringstatus();
 	currentnode.nodedetails();
-	shutdown(sockfd,0);
-	close(sockfd);
 	currentnode.fingertableupdate();
 
 	pthread_t ll;
@@ -120,7 +119,7 @@ int main(int argc, char *argv[])
 
 		log_init(myip,portno);
 
-		Node currentnode = Node(myip,portno);
+		Node currentnode(myip,portno);
 		long long int idd = gethash(myip+":"+to_string(portno));
 		currentnode.setid(idd);
 
@@ -129,6 +128,7 @@ int main(int argc, char *argv[])
 		}
 		else if(mode == "join" && argc >= 6){
 			dojoin(currentnode,argv[4],argv[5]);
+			if(!currentnode.ringstatus()) return EXIT_FAILURE;
 		}
 		else{
 			cout << "Usage: " << argv[0] << " <ip> <port> create_ring" << endl;
@@ -157,7 +157,7 @@ int main(int argc, char *argv[])
 
 	log_init(myip,portno);
 
-	Node currentnode = Node(myip,portno);
+	Node currentnode(myip,portno);
 	long long int idd = gethash(myip+":"+to_string(portno));
 	currentnode.setid(idd);
 

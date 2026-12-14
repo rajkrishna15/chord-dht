@@ -2,8 +2,6 @@
 #include "util.h"
 #include "log.h"
 
-pthread_mutex_t lock1;
-extern pthread_mutex_t lock0; // defined in nodeserver.cpp, guards predecessor updates
 
 // sends a ping to ip:port and waits (with a timeout) for "pong". Used to tell a genuinely dead peer
 // apart from one that's merely slow, before the stabilization loop acts on that peer's state.
@@ -41,17 +39,18 @@ void fixfinger(void *fd){
 		for(long long int j=0;j<4;j++)
 		{
 			long long int requestid = (n +(long long int) pow(2,j)) % mod;
-			long long int result = args->findsuccessor(requestid);
+			Peer successor;
+			long long int result = args->findsuccessor(requestid, successor);
 
 		if(result == -1){
 
-			pair<string,long long int> ipport = args->successordetail();
+			auto ipport = successor.second;
 			int newsockfd = newconnection(ipport.first,to_string(ipport.second));
 			if(newsockfd == -1){
 				 LOG_WARN("connection loss while resolving finger table entry via " << ipport.first << ":" << ipport.second);
 				 // fall back to the successor itself as a safe placeholder for this finger slot — keeps the finger
 				 // table at exactly 4 entries even when the peer we'd normally ask is unreachable
-				 newfinger.push_back(make_pair(args->successorid(),ipport));
+				 newfinger.push_back(successor);
 			}
 			else{
 				string commandtosend = "findsuccessor " + to_string(requestid); // command to be send to listner "findsuccessor nodeid"
@@ -73,7 +72,7 @@ void fixfinger(void *fd){
 					newfinger.push_back(make_pair(atoi(ss[0].c_str()),make_pair(ss[1],atoi(ss[2].c_str()))));
 				}
 				else{
-					newfinger.push_back(make_pair(args->successorid(),ipport)); // malformed/empty reply — same safe fallback
+					newfinger.push_back(successor); // malformed/empty reply — same safe fallback
 				}
 				shutdown(newsockfd,0);close(newsockfd);
 			}
@@ -81,9 +80,7 @@ void fixfinger(void *fd){
 		}
 		else{
 
-			pair<string,long long int> ipport = args->successordetail();
-			long long int succ = args->successorid();
-			newfinger.push_back(make_pair(succ,make_pair(ipport.first,ipport.second)));
+			newfinger.push_back(successor);
 
 		}
 
@@ -102,33 +99,32 @@ void *stable(void *fd){
 	while(closeall){
 
 		// heartbeat: fail over to the next successor in the list if the current one is unreachable
-		long long int succid = args->successorid();
-		pair<string,long long int> succdetail = args->successordetail();
+		auto checked = args->successorSnapshot();
+		auto succid = checked.first;
+		auto succdetail = checked.second;
 		if(succid != n && !pingpeer(succdetail.first,succdetail.second)){
 			LOG_WARN("successor " << succid << " (" << succdetail.first << ":" << succdetail.second << ") unreachable, failing over");
-			pthread_mutex_lock(&lock1);
-			args->promotenextsuccessor();
-			pthread_mutex_unlock(&lock1);
+			args->promotenextsuccessor(checked);
 			continue; // retry immediately against the newly-promoted successor
 		}
 
 		// heartbeat: forget a predecessor that's gone unreachable, so the surviving neighbor's next
 		// notify can re-establish it (the notify handler already accepts unconditionally when p==-1)
-		long long int predid = args->predecessorid();
+		auto predecessor = args->predecessorSnapshot();
+		auto predid = predecessor.first;
 		if(predid != -1){
-			pair<string,long long int> preddetail = args->predecessordetail();
+			pair<string,long long int> preddetail = predecessor.second;
 			if(!pingpeer(preddetail.first,preddetail.second)){
 				LOG_WARN("predecessor " << predid << " (" << preddetail.first << ":" << preddetail.second << ") unreachable, clearing");
-				pthread_mutex_lock(&lock0);
-				args->predecessor("",-1,-1);
-				pthread_mutex_unlock(&lock0);
+				args->clearPredecessorIf(predecessor);
 			}
 		}
 
 		// get successor details
 		long long int x;
-		long long int s = args->successorid();
-		pair<string,long long int> neighbour = args->successordetail();
+		auto successor = args->successorSnapshot();
+		auto s = successor.first;
+		auto neighbour = successor.second;
 
 		// start connection with successor
 		int sockfd = newconnection(neighbour.first , to_string(neighbour.second));
@@ -188,15 +184,13 @@ void *stable(void *fd){
 			condition = true;
 		}
 
-		if(condition){
+		if(condition && args->replaceSuccessorIf(successor, {x, {pred[1], atoi(pred[2].c_str())}})){
 			LOG_INFO("stabilization: successor updated to id=" << x << " (" << pred[1] << ":" << pred[2] << ")");
-			pthread_mutex_lock(&lock1);
-			args->successor(pred[1],atoi(pred[2].c_str()),x);
-			pthread_mutex_unlock(&lock1);
 		}
 
 		// new successor if above were true
-		pair<string,long long int> newneighbour = args->successordetail();
+		auto current = args->successorSnapshot();
+		auto newneighbour = current.second;
 		int newsockfd = newconnection(newneighbour.first , to_string(newneighbour.second));
 		if(newsockfd == -1){
 				 LOG_WARN("connection loss while notifying successor " << newneighbour.first << ":" << newneighbour.second);
@@ -208,7 +202,7 @@ void *stable(void *fd){
 
 		// pull-and-extend: ask the (possibly just-updated) successor for its own successor list, so ours
 		// refills back up to SUCCESSOR_LIST_SIZE after a failover
-		long long int mysuccid = args->successorid();
+		auto mysuccid = current.first;
 		if(mysuccid != n){
 			int listsockfd = newconnection(newneighbour.first,to_string(newneighbour.second));
 			if(listsockfd == -1){
@@ -235,9 +229,7 @@ void *stable(void *fd){
 					newlist.push_back(make_pair(entryid,make_pair(entryip,entryport)));
 				}
 
-				pthread_mutex_lock(&lock1);
 				args->setsuccessorlist(newlist);
-				pthread_mutex_unlock(&lock1);
 			}
 		}
 

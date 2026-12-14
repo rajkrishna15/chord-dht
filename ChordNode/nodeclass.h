@@ -4,7 +4,7 @@
 #include <iostream>
 #include <string>
 #include <utility>
-#include <pthread.h>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -12,8 +12,15 @@ using namespace std;
 
 const int SUCCESSOR_LIST_SIZE = 3;
 
+using Peer = pair<long long, pair<string, long long>>;
+using Entries = vector<pair<string, long long>>;
+
 class Node{
 private:
+	mutex stateMutex;
+	void setSuccessorLocked(const Peer &replacement);
+	long long adoptOrphanedReplicasLocked();
+
 	string nodeip;
 	long long int nodeportno;
 	long long int nodeid;
@@ -50,7 +57,13 @@ public:
 
 	void predecessor(string ip,long long int portno,long long int id);
 
-	void fingersuccessor(string ip,long long int portno,long long int id);
+	Peer successorSnapshot();
+	Peer predecessorSnapshot();
+	void clearPredecessorIf(const Peer &expected);
+	bool replaceSuccessorIf(const Peer &expected, const Peer &replacement);
+	bool storeIfOwned(long long id, const string &key);
+	bool acceptPredecessor(const Peer &candidate, long long &previous,
+	                       long long &adopted, Entries &outgoing);
 
 	void datadisplay();
 
@@ -64,7 +77,7 @@ public:
 
 	void setsuccessorlist(vector<pair<long long int,pair<string,long long int>>> &list);
 
-	void promotenextsuccessor();
+	void promotenextsuccessor(const Peer &expected);
 
 	void successorlistdisplay();
 
@@ -75,8 +88,6 @@ public:
 	vector<pair<string,long long int>> getreplicadata();
 
 	long long int replicadatacount();
-
-	long long int adoptorphanedreplicas();
 
 	pair<string,long long int> successordetail();
 
@@ -96,7 +107,7 @@ public:
 
 	void fingerdisplay();
 
-	long long int findsuccessor(long long int requestid);
+	long long int findsuccessor(long long int requestid, Peer &next);
 
 	pair<long long int,pair<string,long long int>> findpred(long long int s);
 };

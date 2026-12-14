@@ -4,8 +4,6 @@
 #include "util.h"
 #include "log.h"
 
-pthread_mutex_t lock0;
-
 void senddata(Node *args){
 	vector<pair<string,long long int>> result = args->getdata();
 	
@@ -42,11 +40,11 @@ void senddata(Node *args){
 }
 
 void changesuccpred(Node *args){
-	long long int predid = args->predecessorid();
-	pair<string,long long int> predipport = args->predecessordetail();
+	auto pred = args->predecessorSnapshot();
+	auto predid = pred.first;
+	auto predipport = pred.second;
 
-	// long long int succid = args->successorid();
-	pair<string,long long int> succipport = args->successordetail();
+	auto succipport = args->successordetail();
 
 
 	int sockfd = newconnection(succipport.first,to_string(succipport.second));
@@ -62,11 +60,11 @@ void changesuccpred(Node *args){
 }
 
 void changepredsucc(Node *args){
-	//long long int predid = args->predecessorid();
-	pair<string,long long int> predipport = args->predecessordetail();
+	auto predipport = args->predecessordetail();
 
-	long long int succid = args->successorid();
-	pair<string,long long int> succipport = args->successordetail();
+	auto succ = args->successorSnapshot();
+	auto succid = succ.first;
+	auto succipport = succ.second;
 
 
 	int sockfd = newconnection(predipport.first,to_string(predipport.second));
@@ -157,10 +155,18 @@ static void handleRequest(Node *args, int clientsockfd){
 
 	if(command[0] == "findsuccessor"){
 		long long int rid = atoi(command[1].c_str());
-		long long int result = args->findsuccessor(rid);
+		if(rid == args->getid()){
+			string reply = to_string(rid) + " " + args->getip() + " " + to_string(args->getnodeportno());
+			send(clientsockfd, reply.data(), reply.size(), 0);
+			return;
+		}
+		Peer successor;
+		long long int result = args->findsuccessor(rid, successor);
 		if(result == -1){
-			pair<long long int,pair<string,long long int>> findpre = args->findpred(rid);
-			int newsockfd = newconnection(findpre.second.first, to_string(findpre.second.second));
+			// During stabilization the fingers can still point back to this node.
+			auto finger = args->findpred(rid);
+			auto next = finger.first == args->getid() ? args->successordetail() : finger.second;
+			int newsockfd = newconnection(next.first, to_string(next.second));
 			if(newsockfd == -1) return;
 
 			string commandtosend = "findsuccessor " + to_string(rid); // command to be send to listner "findsuccessor nodeid"
@@ -182,7 +188,7 @@ static void handleRequest(Node *args, int clientsockfd){
 		else{
 					
 			string r = to_string(result);
-			pair<string,long long int> otherdetails = args->successordetail();
+			pair<string,long long int> otherdetails = successor.second;
 			r = r + " " + otherdetails.first + " " + to_string(otherdetails.second);
 			send(clientsockfd,r.c_str(),r.size(),0);	
 		}
@@ -192,8 +198,9 @@ static void handleRequest(Node *args, int clientsockfd){
 	else if(command[0] == "givepredecessor"){
 		string msg="";
 		
-		pair<string,long long int> predetails = args->predecessordetail();
-		long long int predid = args->predecessorid();
+		auto pred = args->predecessorSnapshot();
+		auto predetails = pred.second;
+		auto predid = pred.first;
 		
 		msg = msg + to_string(predid) + " " + predetails.first + " " + to_string(predetails.second);
 		send(clientsockfd,msg.c_str(),msg.size(),0);
@@ -201,114 +208,39 @@ static void handleRequest(Node *args, int clientsockfd){
 
 	else if(command[0] == "notify"){
 
-		long long int n = args->getid();
-		long long int n1 = atoi(command[3].c_str());
-
-		long long int p = args->predecessorid(); 
-
-		bool condition = false;
-		if(p == -1){
-			condition = true;
+		Peer candidate{atoi(command[3].c_str()), {command[1], atoi(command[2].c_str())}};
+		long long prev, adopted;
+		Entries newresult;
+		if(!args->acceptPredecessor(candidate, prev, adopted, newresult)) return;
+		if(adopted > 0){
+			LOG_INFO("adopted " << adopted << " orphaned replica(s) after predecessor change");
 		}
-		else{
-			if(p == n && n1==p){
-				condition = false;
+		auto newpred = candidate.first;
+		auto predipport = candidate.second;
+		LOG_INFO("predecessor changed from " << prev << " to " << newpred << ", migrating " << newresult.size() << " key(s)");
+
+		if(newresult.size() > 0){
+			int newsockfd = newconnection(predipport.first,to_string(predipport.second));
+			if(newsockfd == -1){
+				LOG_WARN("connection loss while migrating data to new predecessor " << predipport.first << ":" << predipport.second);
+				return;
 			}
-			else if(p < n){
-				if(p < n1 && n1 < n){
-					condition = true;
-				}
-				else{
-					condition = false;
-				}
+			string startmsg = "startdownload";
+			send(newsockfd,startmsg.c_str(),startmsg.size(),0); // start msg sended to newpredecessor
+			string ack="done";
+			char buffer[1024];
+			memset(buffer,'\0',sizeof(buffer));
+			recv(newsockfd,buffer,sizeof(buffer),0);
+			for(unsigned int i=0;i<newresult.size();i++)
+			{
+				string msg = newresult[i].first + " " + to_string(newresult[i].second); // msg = "string id"
+				char buf[1024];
+				memset(buf,'\0',sizeof(buf));
+				send(newsockfd,msg.c_str(),msg.size(),0);
+				recv(newsockfd,buf,sizeof(buf),0);
 			}
-			else if(p > n){
-				if(!(n <= n1 && n1<=p)){
-					condition = true;
-				}
-				else{
-					condition = false;
-				}
-			}
-			else{
-				 condition=true;
-			}
-		}
-
-		if(condition){
-
-			long long int prev = p;
-			
-			pthread_mutex_lock(&lock0);
-			args->predecessor(command[1],atoi(command[2].c_str()),n1);
-			pthread_mutex_unlock(&lock0);
-
-			long long int newpred = args->predecessorid();
-			pair<string,long long int> predipport = args->predecessordetail();
-
-			long long int adopted = args->adoptorphanedreplicas();
-			if(adopted > 0){
-				LOG_INFO("adopted " << adopted << " orphaned replica(s) after predecessor change");
-			}
-
-			if(p != -1 && p != newpred){
-
-				vector<pair<string,long long int>> result = args->getdata();
-				vector<pair<string,long long int>> newresult;
-
-				for(unsigned int i=0;i<result.size();i++)
-				{
-					long long int requestid = result[i].second;
-					string data = result[i].first;
-					bool condition = false;
-					if(prev < newpred){
-						if(prev < requestid && requestid <= newpred){
-							condition = true;
-						}
-						else{
-							condition = false;
-						}
-					}
-					else{
-						if(!(newpred < requestid && requestid <= prev)){
-							condition = true;
-						}
-						else{
-							condition = false;
-						}
-					}
-					if(condition){
-						args->deletedata(data);
-						newresult.push_back(make_pair(data,requestid));
-					}
-				}
-
-				LOG_INFO("predecessor changed from " << prev << " to " << newpred << ", migrating " << newresult.size() << " key(s)");
-
-				if(newresult.size() > 0){
-					int newsockfd = newconnection(predipport.first,to_string(predipport.second));
-					if(newsockfd == -1){
-				 		LOG_WARN("connection loss while migrating data to new predecessor " << predipport.first << ":" << predipport.second);
-						return;
-					}
-					string startmsg = "startdownload";
-					send(newsockfd,startmsg.c_str(),startmsg.size(),0); // start msg sended to newpredecessor
-					string ack="done";
-					char buffer[1024];
-					memset(buffer,'\0',sizeof(buffer));
-					recv(newsockfd,buffer,sizeof(buffer),0);
-					for(unsigned int i=0;i<newresult.size();i++)
-					{
-						string msg = newresult[i].first + " " + to_string(newresult[i].second); // msg = "string id"
-						char buf[1024];
-						memset(buf,'\0',sizeof(buf));
-						send(newsockfd,msg.c_str(),msg.size(),0);
-						recv(newsockfd,buf,sizeof(buf),0);
-					}
-					send(newsockfd,ack.c_str(),ack.size(),0);
-					close(newsockfd);
-				}
-			} 
+			send(newsockfd,ack.c_str(),ack.size(),0);
+			close(newsockfd);
 		}
 	}
 
@@ -317,31 +249,7 @@ static void handleRequest(Node *args, int clientsockfd){
 		send(clientsockfd,ack.c_str(),ack.size(),0);
 		
 		long long int requestid = gethash(command[1]);
-		long long int p = args->predecessorid();
-		long long int n = args->getid();
-		bool condition = false;
-		if(n == p){
-			condition = true;
-		}
-		else if(p < n){
-			if(p < requestid && requestid <= n){
-				condition = true;
-			}
-			else{
-				condition = false;
-			}
-		}
-		else{
-			if(!(n < requestid && requestid <= p)){
-				condition = true;
-			}
-			else{
-				condition = false;
-			}
-		}
-
-		if(condition){
-			args->storedata(requestid,command[1]);
+		if(args->storeIfOwned(requestid, command[1])){
 			replicatekey(args,command[1],requestid);
 		}
 		else{
@@ -390,9 +298,6 @@ static void handleRequest(Node *args, int clientsockfd){
 	else if(command[0] == "changesucc"){
 		LOG_INFO("successor changed to " << command[3] << " (" << command[1] << ":" << command[2] << ")");
 		args->successor(command[1],atoi(command[2].c_str()),atoi(command[3].c_str()));
-		args->fingersuccessor(command[1],atoi(command[2].c_str()),atoi(command[3].c_str())); //ip //port // id
-		args->nodedetails();
-		args->fingerdisplay();
 	}
 
 	else if(command[0] == "ping"){

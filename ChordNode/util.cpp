@@ -41,24 +41,20 @@ vector<string> splitcommand(string input){ /// splits command via space and retu
 
 int newconnection(string ip, string portno){
     
-    long long int port = atoi(portno.c_str());
-    int sockfd;
-    struct sockaddr_in serv_addr;
-    struct hostent *server;
-    sockfd = socket(AF_INET,SOCK_STREAM,0);
-    if(sockfd < 0) return -1;
-    server = gethostbyname(ip.c_str());
-    if(server == NULL){
-        cout << "Error Resolving " << ip << " " << portno << endl;
-        close(sockfd);
+    // gethostbyname can return shared storage overwritten by another worker.
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo *address = nullptr;
+    if(getaddrinfo(ip.c_str(), portno.c_str(), &hints, &address) != 0) return -1;
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if(sockfd < 0){
+        freeaddrinfo(address);
         return -1;
     }
-    bzero((char *)&serv_addr,sizeof(serv_addr));
-    serv_addr.sin_family = AF_INET;
-    bcopy((char *)server->h_addr, (char *) &serv_addr.sin_addr.s_addr, server->h_length);
-    serv_addr.sin_port = htons(port);
-    if(connect(sockfd,(struct sockaddr *)&serv_addr,sizeof(serv_addr))<0){
-        cout << "Error Connecting " << ip << " " << portno << endl;
+    int result = connect(sockfd, address->ai_addr, address->ai_addrlen);
+    freeaddrinfo(address);
+    if(result < 0){
         close(sockfd);
         return -1;
     }
