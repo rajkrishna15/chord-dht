@@ -27,6 +27,50 @@ static bool pingpeer(string ip, long long int port){
 	return string(buffer) == "pong";
 }
 
+static bool fetchPrimaries(const Peer &owner, Peer &previous, Entries &copies){
+	int fd = newconnection(owner.second.first, to_string(owner.second.second));
+	if(fd < 0) return false;
+	timeval timeout{2, 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+	const string request = "primary_snapshot";
+	string reply;
+	char buffer[4096];
+	ssize_t n = -1;
+	if(send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size())){
+		while((n = recv(fd, buffer, sizeof(buffer), 0)) > 0) reply.append(buffer, n);
+	}
+	close(fd);
+	if(n != 0 || reply.empty() || reply.back() != '\n') return false;
+
+	istringstream input(reply);
+	size_t count;
+	if(!(input >> previous.first >> previous.second.first >> previous.second.second >> count)
+	   || previous.first < 0 || previous.first == owner.first) return false;
+	for(size_t i = 0; i < count; ++i){
+		string key;
+		long long id;
+		if(!(input >> key >> id)) return false;
+		copies.emplace_back(key, id);
+	}
+	return (input >> ws).eof();
+}
+
+static void refreshReplicas(Node *node){
+	const auto self = node->getid();
+	const auto first = node->predecessorSnapshot();
+	if(first.first < 0 || first.first == self) return;
+
+	Entries copies;
+	Peer owner = first;
+	for(int i = 0; i < REPLICA_COUNT && owner.first != self; ++i){
+		Peer previous;
+		if(!fetchPrimaries(owner, previous, copies)) return;
+		if(previous.first == first.first) return; // incomplete ring
+		owner = previous;
+	}
+	node->reconcileReplicas(first, owner.first, copies);
+}
+
 void fixfinger(void *fd){
 
 	// while(1){
@@ -233,6 +277,7 @@ void *stable(void *fd){
 			}
 		}
 
+		refreshReplicas(args);
 		fixfinger(fd);
 		sleep(5);
 	}

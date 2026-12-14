@@ -40,14 +40,29 @@ int main(){
 		if(msg == "exit"){
 			return 0;
 		}
+		auto command = splitcommand(msg);
+		bool upload = !command.empty() && command[0] == "upload";
 		int sockfd = newconnection(ip,port);
-		if(sockfd < 0) continue;
-		send(sockfd,msg.c_str(),msg.size(),0);
+		if(sockfd < 0){
+			if(upload) cout << "UPLOAD_UNCONFIRMED" << endl;
+			continue;
+		}
+		if(upload){
+			timeval timeout{5, 0};
+			setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+		}
 		char buffer[200];
-		memset(buffer,'\0',sizeof(buffer));
-
-		recv(sockfd,buffer,sizeof(buffer), 0);
-		cout << buffer << endl;
+		ssize_t received = -1;
+		if(send(sockfd,msg.data(),msg.size(),0) == static_cast<ssize_t>(msg.size())){
+			received = recv(sockfd,buffer,sizeof(buffer),upload ? MSG_WAITALL : 0);
+		}
+		if(upload){
+			string reply = received > 0 ? string(buffer, received) : "";
+			if(reply != "File Uploaded to Server" && reply != "INVALID_UPLOAD") reply = "UPLOAD_UNCONFIRMED";
+			cout << reply << endl;
+		}else if(received > 0){
+			cout << string(buffer, strnlen(buffer, received)) << endl;
+		}
 		close(sockfd);
 
 	}

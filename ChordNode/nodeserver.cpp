@@ -80,13 +80,13 @@ void changepredsucc(Node *args){
 }
 
 // copies a just-uploaded key to up to 2 nearby successors, so a search still resolves if the owner dies before
-// the next stabilization cycle. Snapshot-based: doesn't re-replicate existing keys when ring membership changes later.
+// the next stabilization cycle. Stabilization repairs copies after membership changes.
 void replicatekey(Node *args, string key, long long int id){
 	vector<pair<long long int,pair<string,long long int>>> succlist = args->getsuccessorlist();
 	long long int myid = args->getid();
 	int replicated = 0;
 
-	for(unsigned int i=0;i<succlist.size() && replicated<2;i++){
+	for(unsigned int i=0;i<succlist.size() && replicated<REPLICA_COUNT;i++){
 		long long int succid = succlist[i].first;
 		if(succid == myid) continue; // skip self-loops in small rings
 
@@ -144,6 +144,54 @@ static string searchRing(Node *node, const vector<string> &command){
 	}
 	close(fd);
 	return count > 0 ? string(reply, count) : "SEARCH_UNAVAILABLE";
+}
+
+static const string uploadAck = "File Uploaded to Server";
+
+static bool forwardUpload(Node *node, const string &key, int remaining){
+	auto next = node->successorSnapshot();
+	if(remaining <= 1 || next.first == node->getid()) return false;
+
+	int fd = newconnection(next.second.first, to_string(next.second.second));
+	if(fd < 0) return false;
+
+	// Only a complete confirmation from the owner counts as success.
+	timeval timeout{3, 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+	string request = "upload_next " + to_string(remaining - 1) + " " + key;
+	string reply(uploadAck.size(), '\0');
+	bool confirmed = send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size())
+		&& recv(fd, &reply[0], reply.size(), MSG_WAITALL) == static_cast<ssize_t>(reply.size())
+		&& reply == uploadAck;
+	close(fd);
+	return confirmed;
+}
+
+static void handleUpload(Node *node, int fd, const vector<string> &command){
+	const int maxNodes = 1 << 4;
+	const bool forwarded = command[0] == "upload_next";
+	int remaining = maxNodes;
+	bool valid = command.size() == (forwarded ? 3u : 2u);
+	if(valid && forwarded){
+		istringstream budget(command[1]);
+		valid = (budget >> remaining) && budget.eof() && remaining > 0 && remaining < maxNodes;
+	}
+	const string &key = command.back();
+	if(!valid || key.size() + sizeof("upload_next 15 ") > 1024){
+		const string error = "INVALID_UPLOAD";
+		send(fd, error.data(), error.size(), 0);
+		return;
+	}
+
+	long long id = gethash(key);
+	bool local = node->storeIfOwned(id, key);
+	bool confirmed = local || forwardUpload(node, key, remaining);
+	const string reply = confirmed ? uploadAck : "UPLOAD_UNCONFIRMED";
+	send(fd, reply.data(), reply.size(), 0);
+	shutdown(fd, SHUT_WR);
+
+	// The acknowledgement covers the in-memory primary. Backups are best effort.
+	if(local) replicatekey(node, key, id);
 }
 
 static void handleRequest(Node *args, int clientsockfd){
@@ -244,27 +292,8 @@ static void handleRequest(Node *args, int clientsockfd){
 		}
 	}
 
-	else if(command[0] == "upload"){
-		string ack = "File Uploaded to Server";
-		send(clientsockfd,ack.c_str(),ack.size(),0);
-		
-		long long int requestid = gethash(command[1]);
-		if(args->storeIfOwned(requestid, command[1])){
-			replicatekey(args,command[1],requestid);
-		}
-		else{
-
-			//send request to successor
-			pair<string,long long int> ipport = args->successordetail();
-			int newsockfd = newconnection(ipport.first,to_string(ipport.second));
-			if(newsockfd == -1){
-				 LOG_WARN("connection loss while forwarding upload to successor " << ipport.first << ":" << ipport.second);
-				return;
-			}
-			string msg = "upload " + command[1];
-			send(newsockfd,msg.c_str(),msg.size(),0);
-			close(newsockfd);
-		}	
+	else if(command[0] == "upload" || command[0] == "upload_next"){
+		handleUpload(args, clientsockfd, command);
 	}
 
 	else if(command[0] == "search" || command[0] == "search_next"){
@@ -313,6 +342,25 @@ static void handleRequest(Node *args, int clientsockfd){
 			msg += to_string(succlist[i].first) + " " + succlist[i].second.first + " " + to_string(succlist[i].second.second);
 		}
 		send(clientsockfd,msg.c_str(),msg.size(),0);
+	}
+
+	else if(command[0] == "primary_snapshot"){
+		Peer pred;
+		auto entries = args->primarySnapshot(pred);
+		if(pred.first < 0) return;
+
+		// A count lets the reader reject an incomplete reply on disconnect.
+		ostringstream out;
+		out << pred.first << ' ' << pred.second.first << ' ' << pred.second.second
+		    << ' ' << entries.size() << '\n';
+		for(const auto &entry : entries) out << entry.first << ' ' << entry.second << '\n';
+		const string reply = out.str();
+		size_t sent = 0;
+		while(sent < reply.size()){
+			ssize_t n = send(clientsockfd, reply.data() + sent, reply.size() - sent, 0);
+			if(n <= 0) return;
+			sent += n;
+		}
 	}
 
 	else if(command[0] == "replicate"){
