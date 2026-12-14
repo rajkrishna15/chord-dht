@@ -11,6 +11,7 @@
 using namespace std;
 
 const int SUCCESSOR_LIST_SIZE = 3;
+const int REPLICA_COUNT = 2;
 
 using Peer = pair<long long, pair<string, long long>>;
 using Entries = vector<pair<string, long long>>;
@@ -80,6 +81,9 @@ public:
 	void promotenextsuccessor(const Peer &expected);
 
 	void successorlistdisplay();
+
+	Entries primarySnapshot(Peer &predecessor);
+	void reconcileReplicas(const Peer &expected, long long boundary, const Entries &copies);
 
 	void storereplica(long long int id, string s);
 

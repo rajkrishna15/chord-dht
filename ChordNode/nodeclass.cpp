@@ -126,6 +126,7 @@ static bool inRange(long long id, long long start, long long end){
 bool Node::storeIfOwned(long long id, const string &key){
 	lock_guard<mutex> guard(stateMutex);
 	if(!inRange(id, predecessornode.first, nodeid)) return false;
+	replicadata.erase(key);
 	data[key] = id;
 	return true;
 }
@@ -191,9 +192,33 @@ bool Node::search(string s){
 	return false;
 }
 
+Entries Node::primarySnapshot(Peer &predecessor){
+	lock_guard<mutex> guard(stateMutex);
+	predecessor = predecessornode;
+	return Entries(data.begin(), data.end());
+}
+
+void Node::reconcileReplicas(const Peer &expected, long long boundary, const Entries &copies){
+	lock_guard<mutex> guard(stateMutex);
+	if(predecessornode != expected) return;
+
+	// The two preceding owners cover (boundary, predecessor]. Prune by range
+	// so uploads received while the snapshots were in flight are preserved.
+	for(auto it = replicadata.begin(); it != replicadata.end(); ){
+		if(!inRange(it->second, boundary, expected.first)){
+			it = replicadata.erase(it);
+		}else{
+			++it;
+		}
+	}
+	for(const auto &entry : copies){
+		if(!data.count(entry.first)) replicadata.insert(entry);
+	}
+}
+
 void Node::storereplica(long long int id, string s){
 	lock_guard<mutex> guard(stateMutex);
-	this->replicadata[s] = id;
+	if(!data.count(s)) replicadata[s] = id;
 }
 
 void Node::deletereplica(string s){
@@ -262,6 +287,7 @@ void Node::nodedetails()
 
 void Node::storedata(long long int id, string s){
 	lock_guard<mutex> guard(stateMutex);
+	replicadata.erase(s);
 	this->data[s] = id;
 }
 

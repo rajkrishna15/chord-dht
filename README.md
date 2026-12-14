@@ -31,11 +31,15 @@ predecessor changes it migrates over any keys that now belong to the new
 neighbor. That loop is basically the whole reason the ring can heal itself
 as nodes join and leave.
 
-Upload/search work the same way: the client hashes the string and sends
-`upload`/`search` to whichever node it's connected to. That node checks if
-the key falls in its own range — if not, it forwards to its successor, and
-so on until it lands. `leave` ships the node's data to its successor and
-tells its neighbors to point at each other before exiting.
+The receiving node hashes an upload and forwards it clockwise to the owner.
+The owner copies the key to up to two successors. During stabilization,
+each node fetches the primary keys of its two nearest predecessors to fill
+gaps and discard replicas outside its range. An incomplete refresh leaves
+existing replicas in place. This transfers full key lists each cycle, so
+the demo works best with small datasets.
+
+Searches return the first matching primary or replica. On `leave`, a node
+transfers its primary keys to its successor and reconnects its neighbors.
 
 All of this rides on raw BSD sockets (`ChordNode/nodeserver.cpp`). Each node
 listens on its own IP:port, and every command — `findsuccessor`, `notify`,
@@ -159,7 +163,8 @@ $ search operatingsystem
 ```
 
 `upload <string>` hashes and stores the string on the owning node.
-`search <string>` returns the `ip port` that owns it. `exit` quits.
+`search <string>` returns the `ip port` of a node holding the key, or
+`NOT_FOUND` after a full trip around the ring. `exit` quits.
 
 ### Local multi-node demo
 

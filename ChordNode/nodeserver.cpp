@@ -80,13 +80,13 @@ void changepredsucc(Node *args){
 }
 
 // copies a just-uploaded key to up to 2 nearby successors, so a search still resolves if the owner dies before
-// the next stabilization cycle. Snapshot-based: doesn't re-replicate existing keys when ring membership changes later.
+// the next stabilization cycle. Stabilization repairs copies after membership changes.
 void replicatekey(Node *args, string key, long long int id){
 	vector<pair<long long int,pair<string,long long int>>> succlist = args->getsuccessorlist();
 	long long int myid = args->getid();
 	int replicated = 0;
 
-	for(unsigned int i=0;i<succlist.size() && replicated<2;i++){
+	for(unsigned int i=0;i<succlist.size() && replicated<REPLICA_COUNT;i++){
 		long long int succid = succlist[i].first;
 		if(succid == myid) continue; // skip self-loops in small rings
 
@@ -313,6 +313,25 @@ static void handleRequest(Node *args, int clientsockfd){
 			msg += to_string(succlist[i].first) + " " + succlist[i].second.first + " " + to_string(succlist[i].second.second);
 		}
 		send(clientsockfd,msg.c_str(),msg.size(),0);
+	}
+
+	else if(command[0] == "primary_snapshot"){
+		Peer pred;
+		auto entries = args->primarySnapshot(pred);
+		if(pred.first < 0) return;
+
+		// A count lets the reader reject an incomplete reply on disconnect.
+		ostringstream out;
+		out << pred.first << ' ' << pred.second.first << ' ' << pred.second.second
+		    << ' ' << entries.size() << '\n';
+		for(const auto &entry : entries) out << entry.first << ' ' << entry.second << '\n';
+		const string reply = out.str();
+		size_t sent = 0;
+		while(sent < reply.size()){
+			ssize_t n = send(clientsockfd, reply.data() + sent, reply.size() - sent, 0);
+			if(n <= 0) return;
+			sent += n;
+		}
 	}
 
 	else if(command[0] == "replicate"){
