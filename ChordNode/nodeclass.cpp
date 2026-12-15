@@ -105,6 +105,8 @@ void Node::predecessor(string ip,long long int portno,long long int id){
 	predecessornode.first = id;
 	predecessornode.second.first = ip;
 	predecessornode.second.second = portno;
+	// A departing predecessor transfers its keys before it sends changepred.
+	if(id != -1) adoptOrphanedReplicasLocked();
 }
 
 Peer Node::successorSnapshot(){
@@ -133,12 +135,14 @@ static bool inRange(long long id, long long start, long long end){
 	return start < end ? start < id && id <= end : id > start || id <= end;
 }
 
+bool Node::ownsLocked(long long id) const{
+	if(predecessornode.first == -1) return successorlist.front().first == nodeid;
+	return inRange(id, predecessornode.first, nodeid);
+}
+
 bool Node::storeIfOwned(long long id, const string &key){
 	lock_guard<mutex> guard(stateMutex);
-	if(predecessornode.first == -1){
-		// Only a singleton can claim the whole ring before its first notification.
-		if(successorlist.front().first != nodeid) return false;
-	}else if(!inRange(id, predecessornode.first, nodeid)) return false;
+	if(!ownsLocked(id)) return false;
 	storage.put(key);
 	replicadata.erase(key);
 	data[key] = id;
@@ -154,16 +158,15 @@ bool Node::acceptPredecessor(const Peer &candidate, long long &previous,
 	if(previous != -1 && (id == nodeid || !inRange(id, previous, nodeid))) return false;
 	predecessornode = candidate;
 	adopted = adoptOrphanedReplicasLocked();
-	if(previous != -1 && previous != id){
-		for(auto it = data.begin(); it != data.end(); ){
-			if(inRange(it->second, previous, id)){
-				outgoing.push_back(*it);
-				// We are the new owner's successor. Retain its key as a replica.
-				replicadata.insert(*it);
-				it = data.erase(it);
-			}else{
-				++it;
-			}
+	// Recheck the entire range even after a failed or unknown predecessor.
+	for(auto it = data.begin(); it != data.end(); ){
+		if(!ownsLocked(it->second)){
+			outgoing.push_back(*it);
+			// We are the new owner's successor. Retain its key as a replica.
+			replicadata.insert(*it);
+			it = data.erase(it);
+		}else{
+			++it;
 		}
 	}
 	return true;
@@ -201,10 +204,7 @@ vector<pair<string,long long int>> Node::getdata(){
 Lookup Node::lookup(const string &key, long long id){
 	lock_guard<mutex> guard(stateMutex);
 	if(data.count(key) || replicadata.count(key)) return Lookup::Found;
-	if(predecessornode.first == -1){
-		return successorlist.front().first == nodeid ? Lookup::Missing : Lookup::Forward;
-	}
-	return inRange(id, predecessornode.first, nodeid) ? Lookup::Missing : Lookup::Forward;
+	return ownsLocked(id) ? Lookup::Missing : Lookup::Forward;
 }
 
 Entries Node::primarySnapshot(Peer &predecessor){
@@ -307,11 +307,18 @@ void Node::nodedetails()
 	cout << "Node predecessornode id is " << this->predecessornode.first << " ip and port is " << predecessornode.second.first << " " << predecessornode.second.second << endl;
 }
 
-void Node::storedata(long long int id, string s){
+void Node::storeTransferred(long long id, const string &key){
 	lock_guard<mutex> guard(stateMutex);
-	storage.put(s);
-	replicadata.erase(s);
-	this->data[s] = id;
+	storage.put(key);
+	// The sender may have selected this key before another peer joined.
+	// Keep it durable until our current range establishes ownership.
+	if(ownsLocked(id)){
+		replicadata.erase(key);
+		data[key] = id;
+	}else{
+		data.erase(key);
+		replicadata[key] = id;
+	}
 }
 
 void Node::updatefingertable(vector<pair<long long int, pair<string,long long int>>> &newfinger){

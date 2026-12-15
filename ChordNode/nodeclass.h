@@ -25,6 +25,7 @@ private:
 	KeyStore storage;
 	void setSuccessorLocked(const Peer &replacement);
 	long long adoptOrphanedReplicasLocked();
+	bool ownsLocked(long long id) const;
 
 	string nodeip;
 	long long int nodeportno;
@@ -108,7 +109,7 @@ public:
 
 	void nodedetails();
 
-	void storedata(long long int id, string s);
+	void storeTransferred(long long id, const string &key);
 
 	void updatefingertable(vector<pair<long long int, pair<string,long long int>>> &newfinger);
 

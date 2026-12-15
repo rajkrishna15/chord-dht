@@ -323,7 +323,7 @@ static void handleRequest(Node *args, int clientsockfd){
 			if(msg == "done") break;
 			vector<string> c = splitcommand(msg); // msg will "string id"
 			if(c.size() != 2) return;
-			args->storedata(atoi(c[1].c_str()),c[0]); 
+			args->storeTransferred(atoi(c[1].c_str()), c[0]);
 			send(clientsockfd,ack.c_str(),ack.size(),0);
 		}
 	}
