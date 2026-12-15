@@ -1,0 +1,101 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "python": "3.14.5",
+  "ring": [
+    2,
+    6,
+    10,
+    12,
+    14
+  ],
+  "count": 200,
+  "warmup": 20,
+  "trials": 3,
+  "results": {
+    "owner hit": [
+      {
+        "p50_ms": 0.07,
+        "p95_ms": 0.081,
+        "requests_per_second": 13881.7
+      },
+      {
+        "p50_ms": 0.07,
+        "p95_ms": 0.085,
+        "requests_per_second": 13698.8
+      },
+      {
+        "p50_ms": 0.071,
+        "p95_ms": 0.082,
+        "requests_per_second": 13500.7
+      }
+    ],
+    "replica hit": [
+      {
+        "p50_ms": 0.07,
+        "p95_ms": 0.081,
+        "requests_per_second": 13885.6
+      },
+      {
+        "p50_ms": 0.07,
+        "p95_ms": 0.078,
+        "requests_per_second": 13881.1
+      },
+      {
+        "p50_ms": 0.121,
+        "p95_ms": 0.214,
+        "requests_per_second": 7445.1
+      }
+    ],
+    "routed hit": [
+      {
+        "p50_ms": 0.14,
+        "p95_ms": 0.197,
+        "requests_per_second": 6753.2
+      },
+      {
+        "p50_ms": 0.136,
+        "p95_ms": 0.165,
+        "requests_per_second": 7190.4
+      },
+      {
+        "p50_ms": 0.138,
+        "p95_ms": 0.177,
+        "requests_per_second": 7083.7
+      }
+    ],
+    "routed miss": [
+      {
+        "p50_ms": 0.135,
+        "p95_ms": 0.158,
+        "requests_per_second": 7270.5
+      },
+      {
+        "p50_ms": 0.137,
+        "p95_ms": 0.185,
+        "requests_per_second": 7079.8
+      },
+      {
+        "p50_ms": 0.134,
+        "p95_ms": 0.15,
+        "requests_per_second": 7371.1
+      }
+    ],
+    "routed upload": [
+      {
+        "p50_ms": 0.369,
+        "p95_ms": 2.355,
+        "requests_per_second": 1792.0
+      },
+      {
+        "p50_ms": 0.366,
+        "p95_ms": 1.808,
+        "requests_per_second": 1748.6
+      },
+      {
+        "p50_ms": 0.395,
+        "p95_ms": 2.582,
+        "requests_per_second": 1563.1
+      }
+    ]
+  }
+}

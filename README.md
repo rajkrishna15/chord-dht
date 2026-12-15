@@ -1,19 +1,81 @@
 # Chord DHT
 
-A C++ implementation of Chord, the peer-to-peer algorithm behind a lot of
-real distributed hash tables. A handful of `node` processes arrange
-themselves into a ring and split up ownership of key/value data, so any node
-can resolve any key by forwarding the request a few hops around the ring.
-No coordinator, no single point of failure. A separate `client` binary
-connects to any one node and uploads/searches for data.
+A C++ implementation of the Chord distributed hash table. Connect a client
+to any node to upload a string key or find a node that holds it. Peers
+route requests over TCP, store keys in SQLite, and replicate them without
+a central coordinator.
+
+[Build](#build) · [Run](#run) · [Docker](#docker) · [Testing](#testing) · [Benchmarks](#benchmarks)
+
+## Architecture
+
+The demo uses a 4-bit ring with 16 positions. In this five-node example,
+solid arrows between peers show the clockwise successor links. The dotted
+arrow shows one of node 2's finger-table shortcuts.
+
+```mermaid
+flowchart LR
+    C[Client] -->|TCP| N2
+    N2((2)) --> N6((6)) --> N10((10)) --> N12((12)) --> N14((14)) --> N2
+    N2 -.->|Finger| N10
+```
+
+Every peer runs the same components. A request worker reads the routing
+table and in-memory keys. A background thread checks neighbors, refreshes
+fingers, and repairs replicas. Each node has its own SQLite file.
+
+```mermaid
+flowchart LR
+    subgraph Node
+        W[Request worker] <--> S[Ring state and key maps]
+        B[Stabilization thread] <--> S
+        S <--> D[(Local SQLite)]
+    end
+    P[Client or peer] <-->|TCP| W
+    B <-->|TCP| R[Neighboring peers]
+```
+
+## Request flow
+
+For example, `music` hashes to **10**. From node 2, the finger at offset
+8 points directly to node 10, skipping node 6. The owner acknowledges
+its local commit before waiting for any replica confirmations.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as Node 2
+    participant O as Node 10 (owner)
+    participant R as Node 12
+    participant S as Node 14
+    C->>A: upload music
+    A->>O: Forward via finger
+    O->>O: Commit to SQLite and update memory
+    O-->>A: Stored
+    A-->>C: File Uploaded to Server
+    O->>R: Replicate music
+    R-->>O: Stored
+    O->>S: Replicate music
+    S-->>O: Stored
+    Note over C,R: Client connects to node 12
+    C->>R: search music
+    R-->>C: Node 12 address (local replica)
+    Note over C,A: Client reconnects to node 2
+    C->>A: search music
+    A->>O: Forward via finger
+    O-->>A: Node 10 address
+    A-->>C: Node 10 address
+```
+
+A search checks local keys first. If the key is absent, the request
+continues toward the owner, which can return `NOT_FOUND`. A reply
+identifies a node holding the key. It does not contain a file or a
+separate value.
 
 ## How it works
 
-Every node and every uploaded key gets hashed with SHA-1 down to a small
-integer (`gethash()` in `ChordNode/util.cpp`). The ring here is only 4 bits
-wide, so IDs run 0–15 — deliberately small so a whole ring fits on screen
-during a demo. Real Chord deployments use 160-bit IDs; `m` is just hardcoded
-smaller here.
+`gethash()` in `ChordNode/util.cpp` hashes each node address and key with
+SHA-1 and reduces the first byte to an ID from 0 to 15.
 
 Nodes sit on that ring by ID, and a key belongs to the first node whose ID
 is greater than or equal to the key's hash, walking clockwise. Each node
@@ -24,7 +86,7 @@ member, which does a `findsuccessor` lookup to figure out where the new
 node belongs.
 
 Consistency is maintained by a background thread (`stable()` in
-`ChordNode/nodesync.cpp`) that runs on every node every 5 seconds. It asks
+`ChordNode/nodesync.cpp`) that sleeps for five seconds between passes. It asks
 its successor who its predecessor is, notices if someone spliced in between,
 fixes its own pointers, and re-notifies its successor. When a node's
 predecessor changes it migrates over any keys that now belong to the new
@@ -65,6 +127,8 @@ ChordNode/    node.cpp (entry point), nodeclass.* (ring state), nodeserver.*
               thread), storage.* (SQLite), util.* (hashing, socket helpers),
               log.* (logging)
 ChordClient/  client.cpp (entry point), clientutil.* (socket helpers)
+tests/                integration suite and local benchmark driver
+benchmarks/           recorded benchmark results
 CMakeLists.txt        build definition
 Dockerfile            multi-stage build for a containerized node/client image
 docker-compose.yml    4-node ring + client container, see Docker section below
@@ -256,3 +320,49 @@ The tests cover the interactive client, duplicate joins, key migration,
 replica placement, finger routing, concurrent uploads and searches across
 all 16 hash IDs, an owner crash, a graceful departure, restart recovery,
 and database errors. Tests use temporary data directories.
+
+## Benchmarks
+
+On the [five-node ring](#architecture), a search through node 2 took
+**0.138 ms** at the median, compared with **0.070 ms** at the owner.
+A new upload over the same route took **0.369 ms**, including the
+owner's SQLite commit. The client does not wait for replica writes.
+
+| Operation | p50 (ms) | p95 (ms) | Requests/s |
+|---|---:|---:|---:|
+| Search at owner (10) | 0.070 | 0.082 | 13,699 |
+| Search at replica (12) | 0.070 | 0.081 | 13,881 |
+| Search via finger (2 → 10) | 0.138 | 0.177 | 7,084 |
+| Missing key (2 → 10) | 0.135 | 0.158 | 7,270 |
+| New upload (2 → 10) | 0.369 | 2.355 | 1,749 |
+
+Each column shows the median of three trials. The [individual trial results](benchmarks/local.json)
+show the variation, including a replica trial where p95 reached 0.214 ms.
+
+### Reproduce the run
+
+From the repository root, with Python 3.8+ and the [build dependencies](#requirements):
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+python3 -B tests/benchmark.py --output build/benchmark.json
+```
+
+The [driver](tests/benchmark.py) starts five local nodes with temporary
+SQLite files, waits for routing and replication, and stops the nodes on
+exit. As with the tests, use a trusted network because listeners bind to
+all interfaces. Allow a few minutes for setup.
+
+- **Environment.** Apple M4 Pro, macOS 27.2.1, AppleClang 21, SQLite 3.54.0,
+  Python 3.14.5, Release build of `c0f2d9c`.
+- **Workload.** One Python client sends one request at a time. Each trial
+  uses 20 warm-ups and 200 measured requests per operation. All keys hash
+  to 10 to keep the route fixed. Searches reuse seeded keys. Misses and
+  uploads use fresh keys. An unexpected reply stops the run.
+- **Timing.** Each sample includes opening a TCP connection on loopback,
+  sending the command, reading the reply and closing the connection.
+  p50 is the median and p95 is the 95th percentile within a trial.
+  Throughput measures completed requests per second for this serial
+  client. Results describe a single host and a fixed route. They do
+  not establish peak capacity or scaling across machines.
