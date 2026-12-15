@@ -150,6 +150,19 @@ class RingTest(unittest.TestCase):
         for owner, replica, key in keys:
             self.check_copies(key, owner, [replica])
 
+        # Replay a delayed transfer from startup after node 6 has learned
+        # that node 2 owns this key. The receiver must keep only a replica.
+        owner, replica, key = keys[0]
+        with socket.create_connection((HOST, self.ports[replica]), timeout=5) as sock:
+            sock.sendall(b"startdownload")
+            self.assertEqual(sock.recv(2, socket.MSG_WAITALL), b"ok")
+            sock.sendall(f"{key} {ring_id(key)}".encode())
+            self.assertEqual(sock.recv(4, socket.MSG_WAITALL), b"done")
+            sock.sendall(b"done")
+        self.assertNotIn(f"{key} {ring_id(key)}",
+                         self.request(replica, "primary_snapshot").splitlines()[1:])
+        self.check_copies(key, owner, [replica])
+
     def test_storage_errors(self):
         self.start(2)
         path = self.data_dir / f"{HOST}-{self.ports[2]}.sqlite3"
